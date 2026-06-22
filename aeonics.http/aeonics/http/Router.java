@@ -16,13 +16,17 @@ import aeonics.manager.Monitor;
 import aeonics.template.Channel;
 import aeonics.template.Parameter;
 import aeonics.template.Relationship;
+import aeonics.util.Functions.Function;
 import aeonics.util.StringUtils;
 import aeonics.util.Tuples.Tuple;
 
 public class Router extends Action
 {
-	private static class Type extends Action.Type
+	public static class Type extends Action.Type
 	{
+		private Function<Message, Data> notFoundHandler = null;
+		public Action.Type onNotFound(Function<Message, Data> handler) { notFoundHandler = handler; return this; }
+		
 		@Override
 		public Message process(Message message, String input, String output)
 		{
@@ -40,6 +44,7 @@ public class Router extends Action
 			{
 				response = requestFilters(message);
 				if( response == null ) response = processRequest(message);
+				if( response == null && notFoundHandler != null ) response = notFoundHandler.apply(message);
 				if( response == null ) throw new HttpException(404);
 			}
 			catch(Exception t)

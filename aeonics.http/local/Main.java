@@ -169,7 +169,7 @@ public class Main extends Plugin
 		}
 		
 		Action.Type router = Factory.of(Step.class).get(Router.class).create(
-				Data.map().put("parameters", Data.map().put("allfilters", true).put("allendpoints", true)))
+				Data.map().put("id", "10000000-1b00000000000000").put("parameters", Data.map().put("allfilters", true).put("allendpoints", true)))
 			.name("Default router")
 			.<Action.Type>cast()
 			.link("response", response, "response");
@@ -228,7 +228,7 @@ public class Main extends Plugin
 		}
 		
 		Action.Type router = Factory.of(Step.class).get(Router.class).create(
-				Data.map().put("parameters", Data.map().put("allfilters", true).put("allendpoints", true).put("path", "/.well-known/#")))
+				Data.map().put("id", "10000000-1c00000000000000").put("parameters", Data.map().put("allfilters", true).put("allendpoints", true).put("path", "/.well-known/#")))
 			.name("Limited router")
 			.<Action.Type>cast()
 			.link("response", response, "response");
