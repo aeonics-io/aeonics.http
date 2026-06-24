@@ -1,10 +1,12 @@
 package aeonics.http;
 
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -743,18 +745,30 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 					if( store.containsEntry(path + ".html") ) path += ".html";
 					else if( store.containsPath(path) && store.containsEntry(path + "/index.html") )
 					{
-						// since /foo/bar is a directory, redirect /foo/bar?a=42 to /foo/bar/?a=42 (add trailing /)
-						String url = (request.metadata().asBool("tls") ? "https://" : "http://") + 
-							request.content().get("headers").asString("host") + 
-							request.content().asString("path");
-						int qm = url.indexOf('?');
-						if( qm >= 0 ) url = url.substring(0, qm) + "/" + url.substring(qm);
-						else url += "/";
-						
+						// /foo/bar is a directory: redirect to /foo/bar/ preserving the query string
+						StringBuilder url = new StringBuilder(request.metadata().asBool("tls") ? "https://" : "http://")
+							.append(request.content().get("headers").asString("host"))
+							.append(request.content().asString("path"))
+							.append("/");
+
+						Data get = request.content().get("get");
+						if( get != null && get.isMap() && !get.isEmpty() )
+						{
+							char sep = '?';
+							for( Map.Entry<String, Data> p : get.entrySet() )
+							{
+								url.append(sep)
+									.append(URLEncoder.encode(p.getKey(), StandardCharsets.UTF_8).replace("+", "%20"))
+									.append('=')
+									.append(URLEncoder.encode(p.getValue().asString(), StandardCharsets.UTF_8).replace("+", "%20"));
+								sep = '&';
+							}
+						}
+
 						return Data.map()
 							.put("isHttpResponse", true)
 							.put("code", 301)
-							.put("headers", Data.map().put("Location", url));
+							.put("headers", Data.map().put("Location", url.toString()));
 					}
 				}
 				
