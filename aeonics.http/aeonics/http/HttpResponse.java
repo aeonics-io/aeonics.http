@@ -1,6 +1,5 @@
 package aeonics.http;
 
-import java.io.ByteArrayOutputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -51,8 +50,7 @@ public class HttpResponse extends Destination
 				
 				code = c.asInt("code");
 				
-				ByteArrayOutputStream out = new ByteArrayOutputStream();
-				StringBuilder sb = new StringBuilder();
+				StringBuilder sb = new StringBuilder(768);
 				
 				// STATUS LINE
 				sb.append("HTTP/");
@@ -94,11 +92,10 @@ public class HttpResponse extends Destination
 				}
 				sb.append("\r\n");
 				
-				// BODY
-				out.write(sb.toString().getBytes(StandardCharsets.ISO_8859_1));
-				out.write(body);
-				
-				try { message.connection().write(out.toByteArray()); }
+				try {
+					message.connection().write(sb.toString().getBytes(StandardCharsets.ISO_8859_1));
+					message.connection().write(body);
+				}
 				catch(Exception e)
 				{
 					// this can happen because the client closes the connection before the end of the response

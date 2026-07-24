@@ -33,6 +33,7 @@ import aeonics.template.Factory;
 import aeonics.template.Parameter;
 import aeonics.manager.Lifecycle.Phase;
 import aeonics.manager.Logger;
+import aeonics.util.Snapshotable.SnapshotMode;
 import aeonics.util.Tuples.Tuple;
 
 public class Main extends Plugin
@@ -252,8 +253,6 @@ public class Main extends Plugin
 	
 	private void onAfterRun()
 	{
-		if( hasDefaultHttpSetup ) return;
-		
 		// The storage endpoint is slow to lookup because it
 		// must access the filesystem. When the router looks up the
 		// requested path, we should check this one last so that any other
@@ -261,9 +260,12 @@ public class Main extends Plugin
 		// Therefore, we declare the endpoint here so that it is more likely to be last
 		// in the registry iterator.
 		new Endpoint.File().template().create()
+			.snapshotMode(SnapshotMode.NONE).internal(true)
 			.addRelation("storage", new Storage.File()
 				.template()
-				.create(Data.map().put("parameters", Data.map().put("root", Manager.of(Config.class).get(HttpServer.class, "defaultwebroot")))).name("Web root storage"));
+				.create(Data.map().put("parameters", Data.map().put("root", Manager.of(Config.class).get(HttpServer.class, "defaultwebroot"))))
+				.snapshotMode(SnapshotMode.NONE).internal(true)
+				.name("Web root storage"));
 	}
 	
 	private Tuple<Data, Data> generateSelfSignedCertificate()
