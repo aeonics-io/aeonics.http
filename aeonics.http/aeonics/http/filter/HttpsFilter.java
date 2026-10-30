@@ -61,6 +61,7 @@ public class HttpsFilter extends Filter
 		return super.template()
 			.summary("Force HTTPS")
 			.description("Forces a redirect to the same page in HTTPS with HSTS header, except for the '/.well-known/' path. "
-				+ "The default instance is only created if the 'forcehttps' configuration of the HTTP server is set (true by default).");
+				+ "The default instance is only created and linked to the default HTTP router if the 'forcehttps' configuration of the HTTP server is set (true by default) "
+				+ "when the default HTTP server is initialized.");
 	}
 }

@@ -32,19 +32,18 @@ public class Router extends Action
 		{
 			if( !output.equals("response") )
 				return null;
-			long start = System.nanoTime();
-			if( !StringUtils.simplePathMatches(valueOf("host").asString(), message.content().get("headers").asString("host"))
-				|| !StringUtils.simplePathMatches(valueOf("path").asString(), message.content().asString("path")) )
-			{
-				// leave the request to another router unless this one is the sole responder
-				if( !valueOf("strict").asBool() ) return null;
-				return finalizeResponse(message, handleError(new HttpException(404), message), start);
-			}
-
+			boolean matches = StringUtils.simplePathMatches(valueOf("host").asString(), message.content().get("headers").asString("host"))
+				&& StringUtils.simplePathMatches(valueOf("path").asString(), message.content().asString("path"));
+			// leave the request to another router unless this one is the sole responder
+			if( !matches && !valueOf("strict").asBool() )
+				return null;
+			
 			Data response = null;
-
+			long start = System.nanoTime();
+			
 			try
 			{
+				if( !matches ) throw new HttpException(404);
 				response = requestFilters(message);
 				if( response == null ) response = processRequest(message);
 				if( response == null && notFoundHandler != null ) response = notFoundHandler.apply(message);

@@ -89,7 +89,8 @@ public class Main extends Plugin
 			.summary("Force HTTPS")
 			.description("If true, the default HTTP server redirects all requests to HTTPS, except the '/.well-known/' path needed to issue certificates."
 					+ " If false, the default HTTP server only serves the '/.well-known/' path and answers 404 otherwise."
-					+ " This is only applied when the default HTTP server is initialized.")
+					+ " This is only applied when the default HTTP server is initialized: changing it afterwards has no effect,"
+					+ " the 'Force HTTPS filter' and the HTTP router path must then be changed instead.")
 			.format(Parameter.Format.BOOLEAN)
 			.rule(Parameter.Rule.BOOLEAN)
 			.optional(true)
@@ -154,8 +155,6 @@ public class Main extends Plugin
 		new GzipFilter().template().create().name("GZIP Filter");
 		new HeadersFilter().template().create().name("Custom headers filter");
 		new OptionsMethodFilter().template().create().name("Options method filter");
-		if( Manager.of(Config.class).get(HttpServer.class, "forcehttps").asBool() )
-			new HttpsFilter().template().create().name("Force HTTPS filter");
 
 		// create the default http and https server
 		
@@ -239,13 +238,20 @@ public class Main extends Plugin
 			return;
 		}
 		
-		// when forcing https, the router must see every path so that the https filter can redirect it
-		String path = c.get(HttpServer.class, "forcehttps").asBool() ? "#" : "/.well-known/#";
+		// when forcing https, the router must see every path so that the https filter can redirect it.
+		// The filter is linked explicitly: removing it exposes all endpoints in plain http.
+		boolean forceHttps = c.get(HttpServer.class, "forcehttps").asBool();
 		Action.Type router = Factory.of(Step.class).get(Router.class).create(
-				Data.map().put("id", "10000000-1c00000000000000").put("parameters", Data.map().put("allfilters", true).put("allendpoints", true).put("path", path).put("strict", true)))
+				Data.map().put("id", "10000000-1c00000000000000").put("parameters", Data.map()
+					.put("allfilters", !forceHttps)
+					.put("allendpoints", true)
+					.put("path", forceHttps ? "#" : "/.well-known/#")
+					.put("strict", true)))
 			.name("Limited router")
 			.<Action.Type>cast()
 			.link("response", response, "response");
+		if( forceHttps )
+			router.addRelation("filters", new HttpsFilter().template().create().name("Force HTTPS filter"));
 		
 		Action.Type queue = Factory.of(Step.class).get(Queue.class)
 			.create(Data.map().put("parameters", Data.map().put("concurrency", 1).put("limit", 50)))
