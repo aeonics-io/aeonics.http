@@ -85,6 +85,15 @@ public class Main extends Plugin
 			.format(Parameter.Format.NUMBER)
 			.optional(true)
 			.defaultValue(80));
+		c.declare(HttpServer.class, new Parameter("forcehttps")
+			.summary("Force HTTPS")
+			.description("If true, the default HTTP server redirects all requests to HTTPS, except the '/.well-known/' path needed to issue certificates."
+					+ " If false, the default HTTP server only serves the '/.well-known/' path and answers 404 otherwise."
+					+ " This is only applied when the default HTTP server is initialized.")
+			.format(Parameter.Format.BOOLEAN)
+			.rule(Parameter.Rule.BOOLEAN)
+			.optional(true)
+			.defaultValue(true));
 		c.declare(HttpServer.class, new Parameter("defaulthttpsport")
 			.summary("Default HTTPS port")
 			.description("The port number to use for the default HTTPS server.")
@@ -145,6 +154,8 @@ public class Main extends Plugin
 		new GzipFilter().template().create().name("GZIP Filter");
 		new HeadersFilter().template().create().name("Custom headers filter");
 		new OptionsMethodFilter().template().create().name("Options method filter");
+		if( Manager.of(Config.class).get(HttpServer.class, "forcehttps").asBool() )
+			new HttpsFilter().template().create().name("Force HTTPS filter");
 
 		// create the default http and https server
 		
@@ -228,8 +239,10 @@ public class Main extends Plugin
 			return;
 		}
 		
+		// when forcing https, the router must see every path so that the https filter can redirect it
+		String path = c.get(HttpServer.class, "forcehttps").asBool() ? "#" : "/.well-known/#";
 		Action.Type router = Factory.of(Step.class).get(Router.class).create(
-				Data.map().put("id", "10000000-1c00000000000000").put("parameters", Data.map().put("allfilters", true).put("allendpoints", true).put("path", "/.well-known/#")))
+				Data.map().put("id", "10000000-1c00000000000000").put("parameters", Data.map().put("allfilters", true).put("allendpoints", true).put("path", path).put("strict", true)))
 			.name("Limited router")
 			.<Action.Type>cast()
 			.link("response", response, "response");

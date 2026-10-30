@@ -1,5 +1,8 @@
 package aeonics.http.filter;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.function.Supplier;
 
 import aeonics.data.Data;
@@ -13,18 +16,39 @@ public class HttpsFilter extends Filter
 	{
 		public Data filter(Message request)
 		{
-			if( !request.connection().isSecure() )
-			{
-				return Data.map()
-					.put("isHttpResponse", true)
-					.put("code", 308)
-					.put("headers", Data.map()
-						.put("Location", "https://" + request.content().get("headers").asString("host") + request.content().asString("path"))
-						.put("Strict-Transport-Security", "max-age=2592000; includeSubDomains")
-					);
-			}
-			else
+			if( request.connection().isSecure() )
 				return null;
+
+			// certificate issuance (ACME challenges) must remain reachable in plain http
+			String path = request.content().asString("path");
+			if( path.startsWith("/.well-known/") )
+				return null;
+
+			StringBuilder url = new StringBuilder("https://")
+				.append(request.content().get("headers").asString("host"))
+				.append(path);
+
+			Data get = request.content().get("get");
+			if( get != null && get.isMap() && !get.isEmpty() )
+			{
+				char sep = '?';
+				for( Map.Entry<String, Data> p : get.entrySet() )
+				{
+					url.append(sep)
+						.append(URLEncoder.encode(p.getKey(), StandardCharsets.UTF_8).replace("+", "%20"))
+						.append('=')
+						.append(URLEncoder.encode(p.getValue().asString(), StandardCharsets.UTF_8).replace("+", "%20"));
+					sep = '&';
+				}
+			}
+
+			return Data.map()
+				.put("isHttpResponse", true)
+				.put("code", 308)
+				.put("headers", Data.map()
+					.put("Location", url.toString())
+					.put("Strict-Transport-Security", "max-age=2592000; includeSubDomains")
+				);
 		}
 	}
 	
@@ -36,6 +60,7 @@ public class HttpsFilter extends Filter
 	{
 		return super.template()
 			.summary("Force HTTPS")
-			.description("Forces a redirect to the same page in HTTPS with HSTS header. The redirection happens only if the 'http.forcehttps' global configuration is set.");
+			.description("Forces a redirect to the same page in HTTPS with HSTS header, except for the '/.well-known/' path. "
+				+ "The default instance is only created if the 'forcehttps' configuration of the HTTP server is set (true by default).");
 	}
 }
