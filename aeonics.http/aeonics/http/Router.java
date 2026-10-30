@@ -32,9 +32,10 @@ public class Router extends Action
 		{
 			if( !output.equals("response") )
 				return null;
-			if( !StringUtils.simplePathMatches(valueOf("host").asString(), message.content().get("headers").asString("host")) )
-				return null;
-			if( !StringUtils.simplePathMatches(valueOf("path").asString(), message.content().asString("path")) )
+			boolean matches = StringUtils.simplePathMatches(valueOf("host").asString(), message.content().get("headers").asString("host"))
+				&& StringUtils.simplePathMatches(valueOf("path").asString(), message.content().asString("path"));
+			// leave the request to another router unless this one is the sole responder
+			if( !matches && !valueOf("strict").asBool() )
 				return null;
 			
 			Data response = null;
@@ -42,6 +43,7 @@ public class Router extends Action
 			
 			try
 			{
+				if( !matches ) throw new HttpException(404);
 				response = requestFilters(message);
 				if( response == null ) response = processRequest(message);
 				if( response == null && notFoundHandler != null ) response = notFoundHandler.apply(message);
@@ -373,6 +375,15 @@ public class Router extends Action
 				.rule(Parameter.Rule.WILDCARD_PATH)
 				.optional(true)
 				.defaultValue("#")
+				)
+			.add(new Parameter("strict")
+				.summary("Strict matching")
+				.description("If true, requests that do not match the virtual host or virtual path are answered with a 404. "
+					+ "If false, they are ignored so that another router can handle them. Only enable this when this router is the sole receiver of the requests. Default: false.")
+				.rule(Parameter.Rule.BOOLEAN)
+				.format(Parameter.Format.BOOLEAN)
+				.optional(true)
+				.defaultValue(false)
 				)
 			.add(new Relationship("filters")
 				.category(Filter.class)
