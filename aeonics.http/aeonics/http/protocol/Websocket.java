@@ -251,7 +251,7 @@ public class Websocket implements HttpProtocol
 	
 	public void close(int error)
 	{
-		send(new byte[] { (byte) (error >> 8), (byte) (error & 0xF) }, OP_CLOSE);
+		send(new byte[] { (byte) (error >> 8), (byte) (error & 0xFF) }, OP_CLOSE);
 		try { this.connection.close(); } catch(Exception e) { /* ignore */ }
 	}
 	
