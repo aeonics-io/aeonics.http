@@ -497,6 +497,9 @@ public class Http1 implements HttpProtocol
 					value = value.trim();
 					
 					String name = state.lastName.toLowerCase();
+					// RFC 9112 sec. 3.2: more than one Host field is a 400
+					if( name.equals("host") && state.request.get("headers").containsKey(name) )
+						throw new HttpParseException("Duplicate Host header", 400);
 					if( state.request.get("headers").containsKey(name) )
 						state.request.get("headers").put(name, state.request.get("headers").asString(name) + "," + value);
 					else
@@ -521,6 +524,10 @@ public class Http1 implements HttpProtocol
 					if( state.i == state.mark ) throw new HttpParseException("Empty header name", 400);
 					state.lastName = new String(data, state.mark, state.i - state.mark, StandardCharsets.US_ASCII);
 				}
+				
+				// RFC 9110 sec. 5.1: a field name is a token. This also refuses whitespace before the colon
+				// and an obs-fold line, which starts with whitespace (RFC 9112 sec. 5.1 and 5.2)
+				if( !isToken(state.lastName) ) throw new HttpParseException("Invalid header name", 400);
 				
 				state.mark = state.i+1;
 				state.mode = Mode.MODE_6_HEADER_VALUE;
@@ -794,6 +801,24 @@ public class Http1 implements HttpProtocol
 				mode = Mode.MODE_7_BODY;
 			}
 		}
+	}
+	
+	/**
+	 * Checks that the value is a token (RFC 9110 sec. 5.6.2): one or more tchar, which are
+	 * ASCII letters, digits and {@code !#$%&'*+-.^_`|~}
+	 * @param value the value to check
+	 * @return true if the value is a token
+	 */
+	private static boolean isToken(String value)
+	{
+		if( value.isEmpty() ) return false;
+		for( int i = 0; i < value.length(); i++ )
+		{
+			char c = value.charAt(i);
+			if( (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ) continue;
+			if( "!#$%&'*+-.^_`|~".indexOf(c) < 0 ) return false;
+		}
+		return true;
 	}
 	
 	private static boolean isAt(byte[] data, byte[] boundary, int i)
