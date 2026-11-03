@@ -1,6 +1,9 @@
 package aeonics.http.protocol;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -265,18 +268,18 @@ public class Http1 implements HttpProtocol
 				if( state.partial.size() > 0 )
 				{
 					state.partial.write(data, state.mark, state.i - state.mark);
-					path = new String(state.partial.toByteArray(), StandardCharsets.UTF_8);
+					path = new String(state.partial.toByteArray(), StandardCharsets.US_ASCII);
 					state.partial.reset();
 				}
 				else
 				{
 					if( state.i == state.mark ) throw new HttpParseException("Missing path", 400);
-					path = new String(data, state.mark, state.i - state.mark, StandardCharsets.UTF_8);
+					path = new String(data, state.mark, state.i - state.mark, StandardCharsets.US_ASCII);
 				}
 				
 				if( state.isEncoded )
 				{
-					path = java.net.URLDecoder.decode(path, StandardCharsets.UTF_8);
+					path = decodePath(path);
 					state.isEncoded = false;
 				}
 				
@@ -286,7 +289,7 @@ public class Http1 implements HttpProtocol
 					if( path.startsWith("http://") ) path = path.substring(Math.max(7, path.indexOf('/', 7)));
 					else if( path.startsWith("https://") ) path = path.substring(Math.max(8, path.indexOf('/', 8)));
 				}
-				state.request.put("path", path);
+				state.request.put("path", removeDotSegments(path));
 				
 				state.mark = ++state.i;
 				state.mode = (b == '?' || b == '#' ? Mode.MODE_4_QUERYSTRING_NAME : Mode.MODE_5_VERSION);
@@ -294,7 +297,11 @@ public class Http1 implements HttpProtocol
 			}
 			else if( b == '\r' || b == '\n' )
 				throw new HttpParseException("Unexpected EOL in URI", 400);
-			else if( b == '%' || b == '+')
+			else if( b < 0 ) // rfc3986#section-2: a URI is ASCII
+				throw new HttpParseException("Non-ASCII character in URI", 400);
+			else if( b == '\\' ) // a backslash is a separator for some path consumers: it could hide a dot-segment
+				throw new HttpParseException("Backslash in URI", 400);
+			else if( b == '%' )
 				state.isEncoded = true;
 		}
 		state.partial.write(data, state.mark, state.length - state.mark);
@@ -409,6 +416,8 @@ public class Http1 implements HttpProtocol
 			}
 			else if( b == '\r' || b == '\n' )
 				throw new HttpParseException("Unexpected EOL in Query String " + state.mode, 400);
+			else if( b < 0 ) // rfc3986#section-2: a URI is ASCII
+				throw new HttpParseException("Non-ASCII character in Query String", 400);
 			else if( b == '%' || b == '+')
 				state.isEncoded = true;
 		}
@@ -500,6 +509,9 @@ public class Http1 implements HttpProtocol
 					// RFC 9112 sec. 3.2: more than one Host field is a 400
 					if( name.equals("host") && state.request.get("headers").containsKey(name) )
 						throw new HttpParseException("Duplicate Host header", 400);
+					// RFC 9110 sec. 8.6: a repeated Content-Length is refused rather than reconciled
+					if( name.equals("content-length") && state.request.get("headers").containsKey(name) )
+						throw new HttpParseException("Duplicate Content-Length header", 400);
 					if( state.request.get("headers").containsKey(name) )
 						state.request.get("headers").put(name, state.request.get("headers").asString(name) + "," + value);
 					else
@@ -545,9 +557,23 @@ public class Http1 implements HttpProtocol
 			throw new HttpParseException("Unsupported header: Transfer-Encoding", 415);
 		
 		if( state.contentLength < 0 )
-			state.contentLength = state.request.get("headers").asInt("content-length");
-		if( state.contentLength > MAX_BODY_SIZE )
-			throw new HttpParseException("Body too large", 431);
+		{
+			long length = 0;
+			if( state.request.get("headers").containsKey("content-length") )
+			{
+				// RFC 9112 sec. 6.3: a Content-Length that is not 1*DIGIT makes the framing invalid
+				String value = state.request.get("headers").asString("content-length");
+				if( !StringUtils.isDigit(value) )
+					throw new HttpParseException("Invalid Content-Length", 400);
+				try { length = Long.parseLong(value); }
+				catch(NumberFormatException e) { throw new HttpParseException("Invalid Content-Length", 400); }
+			}
+			
+			// RFC 9110 sec. 15.5.14
+			if( length > MAX_BODY_SIZE )
+				throw new HttpParseException("Body too large", 413);
+			state.contentLength = (int) length;
+		}
 
 		if( state.length - state.mark + state.partial.size() < state.contentLength )
 		{
@@ -801,6 +827,88 @@ public class Http1 implements HttpProtocol
 				mode = Mode.MODE_7_BODY;
 			}
 		}
+	}
+	
+	/**
+	 * Percent-decodes the path as UTF-8 (RFC 3986 sec. 2.1). A {@code +} is a literal plus. An encoded slash
+	 * and an encoded percent stay encoded, as {@code %2F} and {@code %25}: they are the only escapes left in
+	 * the decoded path, so a {@code %2F} never splits a segment and cannot be confused with a decoded
+	 * {@code %252F}.
+	 * @param path the raw ASCII path
+	 * @return the decoded path
+	 * @throws HttpParseException if an escape is malformed, if the bytes are not valid UTF-8, or if the path
+	 * decodes to a backslash or a control character
+	 */
+	private static String decodePath(String path) throws HttpParseException
+	{
+		ByteArrayOutputStream out = new ByteArrayOutputStream(path.length());
+		for( int i = 0; i < path.length(); i++ )
+		{
+			char c = path.charAt(i);
+			if( c != '%' )
+			{
+				out.write(c);
+				continue;
+			}
+			
+			int high = i + 2 < path.length() ? Character.digit(path.charAt(i+1), 16) : -1;
+			int low = high >= 0 ? Character.digit(path.charAt(i+2), 16) : -1;
+			if( low < 0 )
+				throw new HttpParseException("Malformed escape in URI", 400);
+			
+			int value = (high << 4) | low;
+			if( value == '\\' )
+				throw new HttpParseException("Backslash in URI", 400);
+			
+			if( value == '/' ) out.write("%2F".getBytes(StandardCharsets.US_ASCII), 0, 3);
+			else if( value == '%' ) out.write("%25".getBytes(StandardCharsets.US_ASCII), 0, 3);
+			else out.write(value);
+			i += 2;
+		}
+		
+		String decoded;
+		try
+		{
+			decoded = StandardCharsets.UTF_8.newDecoder()
+				.onMalformedInput(CodingErrorAction.REPORT)
+				.onUnmappableCharacter(CodingErrorAction.REPORT)
+				.decode(ByteBuffer.wrap(out.toByteArray()))
+				.toString();
+		}
+		catch(CharacterCodingException e)
+		{
+			throw new HttpParseException("Invalid UTF-8 in URI", 400);
+		}
+		
+		for( int i = 0; i < decoded.length(); i++ )
+			if( Character.isISOControl(decoded.charAt(i)) )
+				throw new HttpParseException("Control character in URI", 400);
+		return decoded;
+	}
+	
+	/**
+	 * Removes the dot-segments of a decoded path (RFC 3986 sec. 5.2.4): a path that starts with {@code /}
+	 * comes out without any {@code .} or {@code ..} segment and a {@code ..} never goes above the root.
+	 * A path that does not start with {@code /} (an asterisk or a relative target) is returned unchanged.
+	 * @param path the decoded path
+	 * @return the path without {@code .} and {@code ..} segments when it starts with {@code /}
+	 */
+	private static String removeDotSegments(String path)
+	{
+		if( !path.startsWith("/") || path.indexOf('.') < 0 ) return path;
+		
+		StringBuilder out = new StringBuilder();
+		boolean dot = false;
+		for( String segment : path.substring(1).split("/", -1) )
+		{
+			dot = segment.equals(".") || segment.equals("..");
+			if( segment.equals("..") ) out.setLength(Math.max(0, out.lastIndexOf("/")));
+			else if( !dot ) out.append('/').append(segment);
+		}
+		
+		// a final dot-segment leaves a trailing slash: /a/b/.. is /a/
+		if( dot || out.length() == 0 ) out.append('/');
+		return out.toString();
 	}
 	
 	/**
