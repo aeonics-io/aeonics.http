@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import aeonics.data.Data;
 import aeonics.entity.Message;
+import aeonics.http.HttpResponse;
 import aeonics.http.HttpServer;
 import aeonics.manager.Logger;
 import aeonics.manager.Manager;
@@ -59,6 +60,11 @@ public class Http1 implements HttpProtocol
 		         catch(HttpParseException e)
 		         {
 		        	 Manager.of(Logger.class).fine(HttpServer.class, "Http request parsing error: {}", e.getMessage());
+		        	 if( e.status() > 0 )
+		        	 {
+		        		 try { c.write("HTTP/1.1 " + e.status() + " " + HttpResponse.reason(e.status()) + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); }
+		        		 catch(Exception x) { /* ignore */ }
+		        	 }
 		        	 try { c.close(); } catch(Exception x) { /* ignore */ }
 		         }
 		         finally
@@ -118,14 +124,39 @@ public class Http1 implements HttpProtocol
 		MODE_8_COMPLETE,
 	}
 	
+	/**
+	 * A refused request.
+	 * <p>A request that does not follow the protocol cannot be trusted to read an answer properly: it is dropped,
+	 * the connection is closed without any response. A compliant request that only exceeds a limit of this server
+	 * (size of the request line, of the headers or of the body, a transfer coding it does not support) is answered with its status,
+	 * then the connection is closed.</p>
+	 */
 	public static class HttpParseException extends Exception
 	{
+		/**
+		 * A non compliant request: dropped without a response.
+		 * @param s the reason, for the logs
+		 */
+		public HttpParseException(String s)
+		{
+			super(s);
+		}
+		
+		/**
+		 * A compliant request over a limit of this server: answered with the status, then closed.
+		 * @param s the reason, for the logs
+		 * @param status the status of the answer
+		 */
 		public HttpParseException(String s, int status)
 		{
 			super(s);
 			this.status = status;
 		}
-		private int status = 500;
+		private int status = 0;
+		/**
+		 * Returns the status of the answer, or 0 when the request is dropped without a response
+		 * @return the status of the answer, or 0 when the request is dropped without a response
+		 */
 		public int status() { return status; }
 	}
 	
@@ -229,7 +260,7 @@ public class Http1 implements HttpProtocol
 			b = data[state.i];
 			if( b < 'A' || b > 'Z' )
 			{
-				if( b != ' ' ) throw new HttpParseException("Invalid method character " + (int)b, 400);
+				if( b != ' ' ) throw new HttpParseException("Invalid method character " + (int)b);
 				
 				if( state.partial.size() > 0 )
 				{
@@ -239,7 +270,7 @@ public class Http1 implements HttpProtocol
 				}
 				else
 				{
-					if( state.i == state.mark ) throw new HttpParseException("Missing method", 400);
+					if( state.i == state.mark ) throw new HttpParseException("Missing method");
 					state.request.put("method", new String(data, state.mark, state.i - state.mark, StandardCharsets.US_ASCII));
 				}
 				
@@ -273,7 +304,7 @@ public class Http1 implements HttpProtocol
 				}
 				else
 				{
-					if( state.i == state.mark ) throw new HttpParseException("Missing path", 400);
+					if( state.i == state.mark ) throw new HttpParseException("Missing path");
 					path = new String(data, state.mark, state.i - state.mark, StandardCharsets.US_ASCII);
 				}
 				
@@ -296,11 +327,11 @@ public class Http1 implements HttpProtocol
 				return;
 			}
 			else if( b == '\r' || b == '\n' )
-				throw new HttpParseException("Unexpected EOL in URI", 400);
+				throw new HttpParseException("Unexpected EOL in URI");
 			else if( b < 0 ) // rfc3986#section-2: a URI is ASCII
-				throw new HttpParseException("Non-ASCII character in URI", 400);
+				throw new HttpParseException("Non-ASCII character in URI");
 			else if( b == '\\' ) // a backslash is a separator for some path consumers: it could hide a dot-segment
-				throw new HttpParseException("Backslash in URI", 400);
+				throw new HttpParseException("Backslash in URI");
 			else if( b == '%' )
 				state.isEncoded = true;
 		}
@@ -415,9 +446,9 @@ public class Http1 implements HttpProtocol
 				}
 			}
 			else if( b == '\r' || b == '\n' )
-				throw new HttpParseException("Unexpected EOL in Query String " + state.mode, 400);
+				throw new HttpParseException("Unexpected EOL in Query String " + state.mode);
 			else if( b < 0 ) // rfc3986#section-2: a URI is ASCII
-				throw new HttpParseException("Non-ASCII character in Query String", 400);
+				throw new HttpParseException("Non-ASCII character in Query String");
 			else if( b == '%' || b == '+')
 				state.isEncoded = true;
 		}
@@ -439,17 +470,17 @@ public class Http1 implements HttpProtocol
 		state.partial.reset();
 		
 		if( !version.startsWith("HTTP/") )
-			throw new HttpParseException("Invalid version", 400);
+			throw new HttpParseException("Invalid version");
 		
 		int major = version.charAt(5) - '0';
 		int minor = version.charAt(7) - '0';
 		if( major < 0 || major > 9 || version.charAt(6) != '.' || minor < 0 || minor > 9 )
-			throw new HttpParseException("Invalid version", 400);
+			throw new HttpParseException("Invalid version");
 		
 		state.request.put("version", major + (minor / 10.0));
 		
 		if( version.charAt(8) != '\r' || version.charAt(9) != '\n' )
-			throw new HttpParseException("Missing required EOL", 400);
+			throw new HttpParseException("Missing required EOL");
 		
 		state.i = state.mark += offset;
 		state.mode = Mode.MODE_6_HEADER_NAME;
@@ -476,11 +507,11 @@ public class Http1 implements HttpProtocol
 				if( b == '\r' )
 					b = data[++state.i];
 				if( b != '\n' )
-					throw new HttpParseException("Malformed EOL", 400);
+					throw new HttpParseException("Malformed EOL");
 				
 				if( state.mode == Mode.MODE_6_HEADER_NAME )
 				{
-					if( state.partial.size() > 0 || state.i - state.mark > 1 ) throw new HttpParseException("Invalid headers", 400);
+					if( state.partial.size() > 0 || state.i - state.mark > 1 ) throw new HttpParseException("Invalid headers");
 					
 					// end of headers
 					state.isCR = false;
@@ -506,12 +537,12 @@ public class Http1 implements HttpProtocol
 					value = value.trim();
 					
 					String name = state.lastName.toLowerCase();
-					// RFC 9112 sec. 3.2: more than one Host field is a 400
+					// RFC 9112 sec. 3.2: more than one Host field is not compliant
 					if( name.equals("host") && state.request.get("headers").containsKey(name) )
-						throw new HttpParseException("Duplicate Host header", 400);
+						throw new HttpParseException("Duplicate Host header");
 					// RFC 9110 sec. 8.6: a repeated Content-Length is refused rather than reconciled
 					if( name.equals("content-length") && state.request.get("headers").containsKey(name) )
-						throw new HttpParseException("Duplicate Content-Length header", 400);
+						throw new HttpParseException("Duplicate Content-Length header");
 					if( state.request.get("headers").containsKey(name) )
 						state.request.get("headers").put(name, state.request.get("headers").asString(name) + "," + value);
 					else
@@ -533,13 +564,13 @@ public class Http1 implements HttpProtocol
 				}
 				else
 				{
-					if( state.i == state.mark ) throw new HttpParseException("Empty header name", 400);
+					if( state.i == state.mark ) throw new HttpParseException("Empty header name");
 					state.lastName = new String(data, state.mark, state.i - state.mark, StandardCharsets.US_ASCII);
 				}
 				
 				// RFC 9110 sec. 5.1: a field name is a token. This also refuses whitespace before the colon
 				// and an obs-fold line, which starts with whitespace (RFC 9112 sec. 5.1 and 5.2)
-				if( !isToken(state.lastName) ) throw new HttpParseException("Invalid header name", 400);
+				if( !isToken(state.lastName) ) throw new HttpParseException("Invalid header name");
 				
 				state.mark = state.i+1;
 				state.mode = Mode.MODE_6_HEADER_VALUE;
@@ -552,7 +583,7 @@ public class Http1 implements HttpProtocol
 	private static void _7_parseBody(byte[] data, State state) throws HttpParseException
 	{
 		if( !state.request.get("headers").containsKey("host") )
-			throw new HttpParseException("Missing Host header", 400);
+			throw new HttpParseException("Missing Host header");
 		if( state.request.get("headers").containsKey("transfer-encoding") )
 			throw new HttpParseException("Unsupported header: Transfer-Encoding", 415);
 		
@@ -564,9 +595,9 @@ public class Http1 implements HttpProtocol
 				// RFC 9112 sec. 6.3: a Content-Length that is not 1*DIGIT makes the framing invalid
 				String value = state.request.get("headers").asString("content-length");
 				if( !StringUtils.isDigit(value) )
-					throw new HttpParseException("Invalid Content-Length", 400);
+					throw new HttpParseException("Invalid Content-Length");
 				try { length = Long.parseLong(value); }
-				catch(NumberFormatException e) { throw new HttpParseException("Invalid Content-Length", 400); }
+				catch(NumberFormatException e) { throw new HttpParseException("Invalid Content-Length"); }
 			}
 			
 			// RFC 9110 sec. 15.5.14
@@ -642,7 +673,7 @@ public class Http1 implements HttpProtocol
 			else if( b == '=' )
 			{
 				if( !isKey )
-					throw new HttpParseException("Illegal character in urlencoded body value", 400);
+					throw new HttpParseException("Illegal character in urlencoded body value");
 				
 				key = new String(data, mark, i - mark, StandardCharsets.US_ASCII);
 				if( isEncoded )
@@ -712,7 +743,7 @@ public class Http1 implements HttpProtocol
 		boundary = StringUtils.trim(boundary, ' ', '"');
 		
 		if( boundary.length() < 1 || boundary.length() > 69 || data.length < boundary.length()+4 )
-			throw new HttpParseException("Invalid multipart boundary", 400);
+			throw new HttpParseException("Invalid multipart boundary");
 		
 		byte[] bboundary = ("--"+boundary).getBytes(StandardCharsets.US_ASCII);
 		Mode mode = Mode.MODE_6_HEADER_NAME;
@@ -744,7 +775,7 @@ public class Http1 implements HttpProtocol
 					boolean end = (data[i] == '-' && data[i+1] == '-' );
 				
 					if( !end && (data[i] != '\r' || data[++i] != '\n') )
-						throw new HttpParseException("Malformed multipart line ending", 400);
+						throw new HttpParseException("Malformed multipart line ending");
 					
 					if( mode == Mode.MODE_7_BODY )
 					{
@@ -774,7 +805,7 @@ public class Http1 implements HttpProtocol
 						// no data: only the terminating boundary
 						return;
 					}
-					else if( end ) throw new HttpParseException("Premature end of multipart", 400);
+					else if( end ) throw new HttpParseException("Premature end of multipart");
 						
 					mode = Mode.MODE_6_HEADER_NAME;
 					mark = i+1;
@@ -785,14 +816,14 @@ public class Http1 implements HttpProtocol
 				header = new String(data, mark, i - mark, StandardCharsets.US_ASCII).toLowerCase();
 				
 				if( !header.equals("content-disposition") && !header.equals("content-type") )
-					throw new HttpParseException("Illegal multipart header", 400);
+					throw new HttpParseException("Illegal multipart header");
 					
 				mark = i+1;
 				mode = Mode.MODE_6_HEADER_VALUE;
 			}
 			else if( b == '\r' && mode == Mode.MODE_6_HEADER_VALUE )
 			{
-				if( data[++i] != '\n' ) throw new HttpParseException("Malformed multipart header line ending", 400);
+				if( data[++i] != '\n' ) throw new HttpParseException("Malformed multipart header line ending");
 				
 				String value = new String(data, mark, i - mark - 1, StandardCharsets.ISO_8859_1);
 				
@@ -802,7 +833,7 @@ public class Http1 implements HttpProtocol
 					// empty parameters (";;") carry nothing and are skipped
 					String[] parts = Arrays.stream(StringUtils.split(value, ";")).filter((p) -> !p.isBlank()).toArray(String[]::new);
 					if( parts.length < 2 || !parts[0].strip().equalsIgnoreCase("form-data") )
-						throw new HttpParseException("Invalid multipart content disposition", 400);
+						throw new HttpParseException("Invalid multipart content disposition");
 					
 					// This is not totally correct parsing. It could lead to improper values if the header is malformed or contains weird values.
 					// In such cases we dont really care, at worst it will not yield the proper intent which is as bad as the fact that the request is malformed.
@@ -813,7 +844,7 @@ public class Http1 implements HttpProtocol
 					if( parts.length > 2 && parts[2].trim().toLowerCase().startsWith("name") ) name = StringUtils.trim(parts[2].trim().substring(4), ' ', '=', '"');
 					else if( parts.length > 2 && parts[2].trim().toLowerCase().startsWith("filename") ) filename = StringUtils.trim(parts[2].trim().substring(8), ' ', '=', '"', '*');
 					
-					if( name == null ) throw new HttpParseException("Invalid nameless multipart", 400);
+					if( name == null ) throw new HttpParseException("Invalid nameless multipart");
 				}
 				
 				mark = i+1;
@@ -821,9 +852,9 @@ public class Http1 implements HttpProtocol
 			}
 			else if( b == '\r' && mode == Mode.MODE_6_HEADER_NAME )
 			{
-				if( data[++i] != '\n' ) throw new HttpParseException("Malformed multipart header line ending", 400);
+				if( data[++i] != '\n' ) throw new HttpParseException("Malformed multipart header line ending");
 				if( data.length < (i+2+bboundary.length) ) 
-					throw new HttpParseException("Malformed multipart body", 400);
+					throw new HttpParseException("Malformed multipart body");
 				mark = i+1;
 				mode = Mode.MODE_7_BODY;
 			}
@@ -855,11 +886,11 @@ public class Http1 implements HttpProtocol
 			int high = i + 2 < path.length() ? Character.digit(path.charAt(i+1), 16) : -1;
 			int low = high >= 0 ? Character.digit(path.charAt(i+2), 16) : -1;
 			if( low < 0 )
-				throw new HttpParseException("Malformed escape in URI", 400);
+				throw new HttpParseException("Malformed escape in URI");
 			
 			int value = (high << 4) | low;
 			if( value == '\\' )
-				throw new HttpParseException("Backslash in URI", 400);
+				throw new HttpParseException("Backslash in URI");
 			
 			if( value == '/' ) out.write("%2F".getBytes(StandardCharsets.US_ASCII), 0, 3);
 			else if( value == '%' ) out.write("%25".getBytes(StandardCharsets.US_ASCII), 0, 3);
@@ -878,12 +909,12 @@ public class Http1 implements HttpProtocol
 		}
 		catch(CharacterCodingException e)
 		{
-			throw new HttpParseException("Invalid UTF-8 in URI", 400);
+			throw new HttpParseException("Invalid UTF-8 in URI");
 		}
 		
 		for( int i = 0; i < decoded.length(); i++ )
 			if( Character.isISOControl(decoded.charAt(i)) )
-				throw new HttpParseException("Control character in URI", 400);
+				throw new HttpParseException("Control character in URI");
 		return decoded;
 	}
 	
