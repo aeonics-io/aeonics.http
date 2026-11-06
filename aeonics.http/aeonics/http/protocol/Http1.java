@@ -507,17 +507,28 @@ public class Http1 implements HttpProtocol
 				throw new HttpParseException("Headers too long", 431);
 				
 			b = data[state.i];
+			// RFC 9112 sec. 2.2: a bare LF is not a line ending, the request is not compliant
+			if( b == '\n' && !state.isCR )
+				throw new HttpParseException("Bare LF in headers");
+			// RFC 9110 sec. 5.5: a field value holds no control character other than HTAB (NUL included)
+			if( state.mode == Mode.MODE_6_HEADER_VALUE && b != '\r' && !state.isCR && (((b & 0xFF) < 0x20 && b != '\t') || b == 0x7F) )
+				throw new HttpParseException("Control character in header value");
 			if( b == '\r' || state.isCR )
 			{
-				// if it breaks between \r\n
+				// a CR carried from the previous read must be followed by LF, never by another CR
+				if( b == '\r' && state.isCR )
+					throw new HttpParseException("Malformed EOL");
 				state.isCR = true;
-				if( state.i == state.length-1 )
-				{
-					state.partial.write(data, state.mark, state.i - state.mark); // not until length to ignore \r
-					throw new Incomplete();
-				}
 				if( b == '\r' )
+				{
+					// if it breaks between \r\n
+					if( state.i == state.length-1 )
+					{
+						state.partial.write(data, state.mark, state.i - state.mark); // not until length to ignore \r
+						throw new Incomplete();
+					}
 					b = data[++state.i];
+				}
 				if( b != '\n' )
 					throw new HttpParseException("Malformed EOL");
 				
@@ -543,7 +554,7 @@ public class Http1 implements HttpProtocol
 					}
 					else
 					{
-						if( state.i == state.mark ) value = null;
+						if( state.i == state.mark ) value = "";
 						else value = new String(data, state.mark, state.i - state.mark, StandardCharsets.US_ASCII);
 					}
 					value = value.trim();
