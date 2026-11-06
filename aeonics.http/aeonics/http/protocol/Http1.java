@@ -596,7 +596,7 @@ public class Http1 implements HttpProtocol
 	{
 		if( !state.request.get("headers").containsKey("host") )
 			throw new HttpParseException("Missing Host header");
-		// RFC 9110 sec. 10.1.1: 100-continue is the only expectation, any other is not compliant (dropped before any limit is answered)
+		// RFC 9110 sec. 10.1.1: a single 100-continue is the only expectation, any other value or a repeated one is not compliant (dropped before any limit is answered)
 		if( state.request.get("headers").containsKey("expect") && !state.request.get("headers").asString("expect").trim().equalsIgnoreCase("100-continue") )
 			throw new HttpParseException("Unsupported expectation");
 		if( state.request.get("headers").containsKey("transfer-encoding") )
@@ -623,9 +623,13 @@ public class Http1 implements HttpProtocol
 			// RFC 9110 sec. 10.1.1: a client that sends "Expect: 100-continue" waits for the go-ahead before sending the body.
 			// The limits are checked above, so a refusal is answered before any body is sent. An HTTP/1.0 request ignores
 			// the expectation, and a body that already started to arrive needs no go-ahead.
-			if( state.request.get("headers").containsKey("expect") && length > 0
-				&& state.request.asDouble("version") >= 1.1 && state.length == state.mark )
-				state.expectContinue = true;
+			if( state.request.get("headers").containsKey("expect") )
+			{
+				// a client must not expect a go-ahead for a request without content
+				if( length == 0 ) throw new HttpParseException("Expectation without content");
+				if( state.request.asDouble("version") >= 1.1 && state.length == state.mark )
+					state.expectContinue = true;
+			}
 		}
 
 		if( state.length - state.mark + state.partial.size() < state.contentLength )
