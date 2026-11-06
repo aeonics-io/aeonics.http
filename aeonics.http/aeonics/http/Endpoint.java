@@ -40,6 +40,10 @@ import aeonics.util.Json;
 
 /**
  * This item represents an HTTP endpoint that will produce a response to a request.
+ * <p>Endpoints are matched against the decoded request path. The path is percent-decoded, except for an encoded
+ * slash and an encoded percent that stay encoded as {@code %2F} and {@code %25}. An encoded slash therefore never
+ * creates a new path segment. A path parameter of a {@link Rest} endpoint receives it as is: the request path
+ * {@code /files/a%2Fb} matches the url {@code /files/{name}} and the {@code name} parameter is {@code a%2Fb}.</p>
  */
 public abstract class Endpoint extends Item<Endpoint.Type>
 {
@@ -121,7 +125,8 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 		public String url() { return url; }
 		
 		/**
-		 * Sets the URL of this endpoint
+		 * Sets the URL of this endpoint.
+		 * The URL is compared to the decoded request path, in which {@code %2F} and {@code %25} stay encoded.
 		 * @param value the URL of this endpoint
 		 * @param <T> this endpoint type
 		 * @return this
@@ -254,6 +259,11 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 	 *     .url("/hello")
 	 *     .method("GET");
 	 * </pre>
+	 * 
+	 * <p>The url may declare path parameters between curly braces, such as {@code /files/{name}}. Each path parameter
+	 * matches a single path segment and its value is added to the <code>GET</code> parameters. The value is taken from
+	 * the decoded path, in which an encoded slash and an encoded percent stay encoded as {@code %2F} and {@code %25}:
+	 * the parameter receives them as is, for example {@code a%2Fb}, so an encoded slash never creates a new path segment.</p>
 	 */
 	public abstract static class Rest extends Endpoint
 	{
@@ -638,6 +648,8 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			 * The order of precedence is first <code>GET</code> parameters, then <code>POST</code> parameters,
 			 * then <code>FILES</code> parameters.</p>
 			 * <p>If the parameter is not found in the request, the configured default value is used.</p>
+			 * <p>Path parameters declared in the url are added to the <code>GET</code> parameters as they appear in the
+			 * decoded path, where {@code %2F} and {@code %25} stay encoded: a path parameter may hold {@code a%2Fb}.</p>
 			 * 
 			 * @param request the original message data
 			 * @return a key-value pair of all parameters and their value
