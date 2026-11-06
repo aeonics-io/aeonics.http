@@ -503,7 +503,8 @@ public class Http1 implements HttpProtocol
 		byte b = 0;
 		for( ; state.i < state.length; state.i++, state.headerSize++ )
 		{
-			if( state.headerSize > MAX_HEADER_SIZE )
+			// the bytes counted so far, the current one included, must fit the limit
+			if( state.headerSize >= MAX_HEADER_SIZE )
 				throw new HttpParseException("Headers too long", 431);
 				
 			b = data[state.i];
@@ -525,9 +526,13 @@ public class Http1 implements HttpProtocol
 					if( state.i == state.length-1 )
 					{
 						state.partial.write(data, state.mark, state.i - state.mark); // not until length to ignore \r
+						// the CR is consumed without the loop increment: count it toward the header size
+						state.headerSize++;
 						throw new Incomplete();
 					}
+					// the LF is consumed here, outside the loop increment: count it toward the header size
 					b = data[++state.i];
+					state.headerSize++;
 				}
 				if( b != '\n' )
 					throw new HttpParseException("Malformed EOL");
@@ -536,7 +541,10 @@ public class Http1 implements HttpProtocol
 				{
 					if( state.partial.size() > 0 || state.i - state.mark > 1 ) throw new HttpParseException("Invalid headers");
 					
-					// end of headers
+					// end of headers: the final LF is consumed here, outside the loop increment, count it toward the header size
+					state.headerSize++;
+					if( state.headerSize > MAX_HEADER_SIZE )
+						throw new HttpParseException("Headers too long", 431);
 					state.isCR = false;
 					state.lastName = null;
 					state.mark = ++state.i;
