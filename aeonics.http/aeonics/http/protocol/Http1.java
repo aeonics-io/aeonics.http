@@ -53,6 +53,17 @@ public class Http1 implements HttpProtocol
 								m.connection(connection());
 								onRequest().trigger(m);
 							}
+							else if( parseState.expectContinue )
+							{
+								// the headers are accepted and the client waits before sending the body
+								parseState.expectContinue = false;
+								try { c.write("HTTP/1.1 100 Continue\r\n\r\n"); }
+								catch(Exception x)
+								{
+									try { c.close(); } catch(Exception y) { /* ignore */ }
+									return;
+								}
+							}
 							data = parseState.remaining;
 						} while( data != null && data.length > 0 );
 					} 
@@ -88,12 +99,13 @@ public class Http1 implements HttpProtocol
 		int uriSize, headerSize, bodySize;
 		boolean isCR = false; // used in case a \r\n is split in between
 		boolean isEncoded = false; // used in case a %xx is split in between
+		boolean expectContinue = false; // a 100 Continue is due before the body is read
 		
 		public void reset()
 		{
 			mark = i = length = 0;
 			uriSize = headerSize = bodySize = 0;
-			isCR = isEncoded = false;
+			isCR = isEncoded = expectContinue = false;
 			contentLength = -1;
 			lastName = null;
 			request = Data.map()
@@ -584,6 +596,9 @@ public class Http1 implements HttpProtocol
 	{
 		if( !state.request.get("headers").containsKey("host") )
 			throw new HttpParseException("Missing Host header");
+		// RFC 9110 sec. 10.1.1: 100-continue is the only expectation, any other is not compliant (dropped before any limit is answered)
+		if( state.request.get("headers").containsKey("expect") && !state.request.get("headers").asString("expect").trim().equalsIgnoreCase("100-continue") )
+			throw new HttpParseException("Unsupported expectation");
 		if( state.request.get("headers").containsKey("transfer-encoding") )
 			throw new HttpParseException("Unsupported header: Transfer-Encoding", 415);
 		
@@ -604,6 +619,13 @@ public class Http1 implements HttpProtocol
 			if( length > MAX_BODY_SIZE )
 				throw new HttpParseException("Body too large", 413);
 			state.contentLength = (int) length;
+			
+			// RFC 9110 sec. 10.1.1: a client that sends "Expect: 100-continue" waits for the go-ahead before sending the body.
+			// The limits are checked above, so a refusal is answered before any body is sent. An HTTP/1.0 request ignores
+			// the expectation, and a body that already started to arrive needs no go-ahead.
+			if( state.request.get("headers").containsKey("expect") && length > 0
+				&& state.request.asDouble("version") >= 1.1 && state.length == state.mark )
+				state.expectContinue = true;
 		}
 
 		if( state.length - state.mark + state.partial.size() < state.contentLength )
@@ -614,6 +636,8 @@ public class Http1 implements HttpProtocol
 		int len = state.contentLength - state.partial.size();
 		state.partial.write(data, state.mark, len);
 		state.i += len;
+		// the body is complete: a client that did not wait needs no go-ahead
+		state.expectContinue = false;
 		// from here on, the entire body is stored in state.partial
 		
 		// =====================
