@@ -103,9 +103,10 @@ public class Main extends Plugin
 			.defaultValue(443));
 		c.declare(HttpServer.class, new Parameter("defaultwebroot")
 			.summary("Default web root directory")
-			.description("The directory where file content will be served from.")
+			.description("The directory where file content will be served from. It is required: an empty or blank directory is refused.")
 			.format(Parameter.Format.TEXT)
-			.optional(true)
+			.min(1)
+			.rule(Parameter.Rule.NOT_BLANK)
 			.defaultValue("www"));
 		c.declare(HttpServer.class, new Parameter("defaultaddress")
 			.summary("Default HTTP listening IP address")
