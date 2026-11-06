@@ -799,7 +799,8 @@ public class Http1 implements HttpProtocol
 				if( header.equals("content-type") ) mime = value.strip();
 				else // content-disposition
 				{
-					String[] parts = StringUtils.split(value, ";");
+					// empty parameters (";;") carry nothing and are skipped
+					String[] parts = Arrays.stream(StringUtils.split(value, ";")).filter((p) -> !p.isBlank()).toArray(String[]::new);
 					if( parts.length < 2 || !parts[0].strip().equalsIgnoreCase("form-data") )
 						throw new HttpParseException("Invalid multipart content disposition", 400);
 					
