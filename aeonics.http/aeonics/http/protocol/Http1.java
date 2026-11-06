@@ -546,16 +546,17 @@ public class Http1 implements HttpProtocol
 				else
 				{
 					String value;
+					// RFC 9110 sec. 5.5: obs-text is opaque data, ISO-8859-1 keeps every byte as one char of the same value
 					if( state.partial.size() > 0 )
 					{
 						state.partial.write(data, state.mark, state.i - state.mark);
-						value = new String(state.partial.toByteArray(), StandardCharsets.US_ASCII);
+						value = new String(state.partial.toByteArray(), StandardCharsets.ISO_8859_1);
 						state.partial.reset();
 					}
 					else
 					{
 						if( state.i == state.mark ) value = "";
-						else value = new String(data, state.mark, state.i - state.mark, StandardCharsets.US_ASCII);
+						else value = new String(data, state.mark, state.i - state.mark, StandardCharsets.ISO_8859_1);
 					}
 					value = value.trim();
 					
