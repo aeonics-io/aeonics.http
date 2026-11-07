@@ -839,6 +839,11 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 				snapshotMode(SnapshotMode.NONE);
 			}
 			
+			/**
+			 * The subscription filter delimits message key words on both <code>.</code> and <code>/</code>.
+			 */
+			private static final char[] filterWordDelimiters = new char[] { '.', '/' };
+			
 			private Data upgradeResponse(Message request) throws Exception
 			{
 				Data headers = request.content().get("headers");
@@ -943,7 +948,8 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 						.<Destination.Type>cast()
 						.processor((message, input) ->
 						{
-							if( filter.isEmpty() || StringUtils.simplePathMatches(filter, message.key()) )
+							if( filter.isEmpty() || StringUtils.simplePathMatches(filter, message.key(), StringUtils.defaultWordWildcards,
+								StringUtils.defaultGlobalWildcards, StringUtils.defaultNegators, filterWordDelimiters) )
 								ws.send(message.content().asString().getBytes(StandardCharsets.ISO_8859_1), aeonics.http.protocol.Websocket.OP_TEXT);
 						});
 					previous.link(params.asString("output"), d, "data");
@@ -1042,7 +1048,7 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 					.optional(true))
 				.add(new Parameter("filter")
 					.summary("Filter")
-					.description("The filter for the subscription.")
+					.description("The wildcard filter on the message keys for the subscription, words delimited by '.' and '/'.")
 					.format(Parameter.Format.TEXT)
 					.optional(true)
 					.defaultValue("#"))
