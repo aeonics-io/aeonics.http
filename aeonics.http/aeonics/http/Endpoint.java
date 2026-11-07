@@ -160,7 +160,7 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 		 * <ul>
 		 * <li>null or an empty value: a 204 response is sent</li>
 		 * <li>an exception: it is the same as if you throw it</li>
-		 * <li>a non-empty scalar data type: it is sent as-is with an <code>'application/octet-stream'</code> mime type and a code 200</li>
+		 * <li>a non-empty scalar data type: it is sent as its JSON representation (a string is quoted) with an <code>'application/json'</code> mime type and a code 200</li>
 		 * <li>a list or map data type: it is converted to its JSON representation and sent with an <code>'application/json'</code> mime type and a code 200, also when it is empty</li>
 		 * <li>a special response data map containing:
 		 * 		<ul>
@@ -466,7 +466,7 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			 * <ul>
 			 * <li>null or an empty value: a 204 response is sent</li>
 			 * <li>an exception: it is the same as if you throw it</li>
-			 * <li>a non-empty scalar data type: it is sent as-is with an <code>'application/octet-stream'</code> mime type and a code 200</li>
+			 * <li>a non-empty scalar data type: it is sent as its JSON representation (a string is quoted) with an <code>'application/json'</code> mime type and a code 200</li>
 			 * <li>a list or map data type: it is converted to its JSON representation and sent with an <code>'application/json'</code> mime type and a code 200, also when it is empty</li>
 			 * <li>a special response data map containing:
 			 * 		<ul>
