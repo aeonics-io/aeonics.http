@@ -1039,7 +1039,7 @@ public class Http1 implements HttpProtocol
 		
 		if( target.indexOf('%') >= 0 )
 			target = decodePath(target);
-		return removeDotSegments(target);
+		return HttpResponse.normalizePath(target);
 	}
 	
 	/**
@@ -1096,31 +1096,6 @@ public class Http1 implements HttpProtocol
 			if( Character.isISOControl(decoded.charAt(i)) )
 				throw new HttpParseException("Control character in URI");
 		return decoded;
-	}
-	
-	/**
-	 * Removes the dot-segments of a decoded path (RFC 3986 sec. 5.2.4): a path that starts with {@code /}
-	 * comes out without any {@code .} or {@code ..} segment and a {@code ..} never goes above the root.
-	 * A path that does not start with {@code /} (an asterisk) is returned unchanged.
-	 * @param path the decoded path
-	 * @return the path without {@code .} and {@code ..} segments when it starts with {@code /}
-	 */
-	private static String removeDotSegments(String path)
-	{
-		if( !path.startsWith("/") || path.indexOf('.') < 0 ) return path;
-		
-		StringBuilder out = new StringBuilder();
-		boolean dot = false;
-		for( String segment : path.substring(1).split("/", -1) )
-		{
-			dot = segment.equals(".") || segment.equals("..");
-			if( segment.equals("..") ) out.setLength(Math.max(0, out.lastIndexOf("/")));
-			else if( !dot ) out.append('/').append(segment);
-		}
-		
-		// a final dot-segment leaves a trailing slash: /a/b/.. is /a/
-		if( dot || out.length() == 0 ) out.append('/');
-		return out.toString();
 	}
 	
 	/**

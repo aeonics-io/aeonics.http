@@ -1,13 +1,12 @@
 package aeonics.http.filter;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
-import java.util.Map;
+import java.util.Objects;
 import java.util.function.Supplier;
 
 import aeonics.data.Data;
 import aeonics.entity.Message;
 import aeonics.http.Filter;
+import aeonics.http.HttpResponse;
 import aeonics.template.Template;
 
 public class HttpsFilter extends Filter
@@ -19,34 +18,21 @@ public class HttpsFilter extends Filter
 			if( request.connection().isSecure() )
 				return null;
 
-			// certificate issuance (ACME challenges) must remain reachable in plain http
-			String path = request.content().asString("path");
+			// certificate issuance (ACME challenges) must remain reachable in plain http,
+			// checked on the normalized path so that a dot-segment cannot reach the exemption
+			String path = HttpResponse.normalizePath(Objects.requireNonNullElse(request.content().asString("path"), ""));
 			if( path.startsWith("/.well-known/") )
 				return null;
 
-			StringBuilder url = new StringBuilder("https://")
-				.append(request.content().get("headers").asString("host"))
-				.append(path);
-
-			Data get = request.content().get("get");
-			if( get != null && get.isMap() && !get.isEmpty() )
-			{
-				char sep = '?';
-				for( Map.Entry<String, Data> p : get.entrySet() )
-				{
-					url.append(sep)
-						.append(URLEncoder.encode(p.getKey(), StandardCharsets.UTF_8).replace("+", "%20"))
-						.append('=')
-						.append(URLEncoder.encode(p.getValue().asString(), StandardCharsets.UTF_8).replace("+", "%20"));
-					sep = '&';
-				}
-			}
+			// the asterisk-form (OPTIONS *) designates the server itself: its root
+			String url = "https://" + request.content().get("headers").asString("host")
+				+ HttpResponse.location(path.equals("*") ? "/" : path, request.content().get("get"));
 
 			return Data.map()
 				.put("isHttpResponse", true)
 				.put("code", 308)
 				.put("headers", Data.map()
-					.put("Location", url.toString())
+					.put("Location", url)
 					.put("Strict-Transport-Security", "max-age=2592000; includeSubDomains")
 				);
 		}
