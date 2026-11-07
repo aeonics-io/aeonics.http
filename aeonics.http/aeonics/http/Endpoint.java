@@ -175,7 +175,8 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 		 * </ul>
 		 * @param request the original message data
 		 * @return the generated response
-		 * @throws Exception if anything happens, the exception will be wrapped in an {@link HttpException}
+		 * @throws Exception if anything happens, the exception propagates as is (an {@link HttpException} is answered
+		 * with its code, anything else with a 500)
 		 */
 		public abstract Data process(Message request) throws Exception;
 		
@@ -344,24 +345,24 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			/**
 			 * Handler in case of error
 			 */
-			private TriFunction<Data, User.Type, Exception, Object> errorHandler = null;
+			private TriFunction<Data, User.Type, Throwable, Object> errorHandler = null;
 			
 			/**
 			 * Sets an error handler for this endpoint. This is the opportunity to catch the error and return another response instead.
-			 * <p>The handler has the following signature: <code>TriFunction&lt;Data, User.Type, Exception, Data&gt;</code></p>
+			 * <p>The handler has the following signature: <code>TriFunction&lt;Data, User.Type, Throwable, Data&gt;</code></p>
 			 * <ol>
 			 * <li>The first argument represents the http request parameters. It may be null if the error is triggered while parsing the parameters.</li>
 			 * <li>The second argument is the authenticated user, or {@link User#ANONYMOUS}</li>
-			 * <li>The third argument is the error thrown</li>
+			 * <li>The third argument is the error thrown: an exception, or an {@link Error} such as a stack overflow</li>
 			 * <li>The handler should return a new response, or null to propagate the error in the response</li>
 			 * </ol>
-			 * <p>If the handler throws an exception, it has precedence over the endpoint error and will be sent as a response instead.
+			 * <p>If the handler throws or returns an exception, it has precedence over the endpoint error and will be sent as a response instead.
 			 * The output from this handler will be processed by the after handler.</p>
 			 * @param <T> this
 			 * @param handler the error handler
 			 * @return this
 			 */
-			public <T extends Endpoint.Rest.Type> T error(TriFunction<Data, User.Type, Exception, Object> handler) { errorHandler = handler; return (T) this; }
+			public <T extends Endpoint.Rest.Type> T error(TriFunction<Data, User.Type, Throwable, Object> handler) { errorHandler = handler; return (T) this; }
 			
 			/**
 			 * Sets an error handler for this endpoint.
@@ -371,7 +372,7 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			 * @param handler the error handler
 			 * @return this
 			 */
-			public <T extends Endpoint.Rest.Type> T error(TriConsumer<Data, User.Type, Exception> handler) { return error((request, user, error) -> { handler.accept(request, user, error); return null; }); }
+			public <T extends Endpoint.Rest.Type> T error(TriConsumer<Data, User.Type, Throwable> handler) { return error((request, user, error) -> { handler.accept(request, user, error); return null; }); }
 			
 			/**
 			 * Handler called before processing the request
@@ -388,7 +389,7 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			 * <li>The handler may return a totally new request data object, or null to keep the original</li>
 			 * </ol>
 			 * <p>It is allowed for the handler to modify the original request data in-place and return null afterwards.
-			 * If the handler throws an exception, it will proceed through the error handler.</p>
+			 * If the handler throws or returns an exception, it will proceed through the error handler.</p>
 			 * @param <T> this
 			 * @param handler the before processing handler
 			 * @return this
@@ -422,7 +423,7 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			 * <li>The handler may return a totally new response data object, or null to keep the original</li>
 			 * </ol>
 			 * <p>It is allowed for the handler to modify the original response data in-place and return null afterwards.
-			 * If the handler throws an exception, it will be directly sent as a response instead without proceeding through the error handler.</p>
+			 * If the handler throws or returns an exception, it will be directly sent as a response instead without proceeding through the error handler.</p>
 			 * @param <T> this
 			 * @param handler the after processing handler
 			 * @return this
@@ -480,7 +481,8 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			 * </ul>
 			 * @param request the original message data
 			 * @return the generated response
-			 * @throws Exception if anything happens, the exception will be wrapped in an {@link HttpException}
+			 * @throws Exception if anything happens and the error handler does not recover: the exception, returned or
+			 * thrown, propagates as is (an {@link HttpException} is answered with its code, anything else with a 500)
 			 */
 			public final Data process(Message request) throws Exception
 			{
@@ -495,27 +497,53 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 					
 					if( beforeHandler != null )
 					{
-						Data new_params = Data.of(beforeHandler.apply(params, user));
+						Data new_params = result(beforeHandler.apply(params, user));
 						if( new_params != null && !new_params.isNull() ) params = new_params;
 					}
 					
-					response = Data.of(process(params, user, request));
+					response = result(process(params, user, request));
 				}
-				catch(Exception t)
+				// an Error (a stack overflow in the handler) goes through the error handler as any other failure
+				catch(Throwable t)
 				{
-					if( errorHandler == null ) throw t;
-					response = Data.of(errorHandler.apply(params, user, t));
-					if( response == null || response.isNull() ) throw t;
+					if( errorHandler == null ) throw rethrow(t);
+					response = result(errorHandler.apply(params, user, t));
+					if( response == null || response.isNull() ) throw rethrow(t);
 					// the response of the error handler goes through the after handler as any other response
 				}
 				
 				if( afterHandler != null )
 				{
-					Data new_response = Data.of(afterHandler.apply(params, user, response));
+					Data new_response = result(afterHandler.apply(params, user, response));
 					if( new_response != null && !new_response.isNull() ) response = new_response;
 				}
 				
 				return response;
+			}
+			
+			/**
+			 * Converts the result of a handler to data. A returned exception is the same as a thrown one: it is thrown.
+			 * @param result the handler result
+			 * @return the result as data
+			 * @throws Exception the returned exception
+			 */
+			private static Data result(Object result) throws Exception
+			{
+				if( result instanceof Throwable ) throw rethrow((Throwable) result);
+				return Data.of(result);
+			}
+			
+			/**
+			 * Returns a throwable as it can be thrown from a method that declares {@code Exception}: an exception or an
+			 * {@link Error} as is, any other throwable wrapped
+			 * @param t the throwable
+			 * @return the exception to throw
+			 */
+			private static Exception rethrow(Throwable t)
+			{
+				if( t instanceof Exception ) return (Exception) t;
+				if( t instanceof Error ) throw (Error) t;
+				return new RuntimeException(t);
 			}
 			
 			/**
@@ -538,12 +566,12 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			 * @param user the associated user
 			 * @param request the original message data
 			 * @return the endpoint response
-			 * @throws Exception if anything happens, the exception will be wrapped in an {@link HttpException}
+			 * @throws Exception if anything happens, the exception propagates as is
 			 * @see #process(Message)
 			 */
 			public Data process(Data params, User.Type user, Message request) throws Exception
 			{
-				if( processor1 != null ) return Data.of(processor1.apply(params, user, request));
+				if( processor1 != null ) return result(processor1.apply(params, user, request));
 				else return process(params, user);
 			}
 			
@@ -566,12 +594,12 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			 * @param params the validated input parameters
 			 * @param user the associated user
 			 * @return the endpoint response
-			 * @throws Exception if anything happens, the exception will be wrapped in an {@link HttpException}
+			 * @throws Exception if anything happens, the exception propagates as is
 			 * @see #process(Message)
 			 */
 			public Data process(Data params, User.Type user) throws Exception
 			{
-				if( processor2 != null ) return Data.of(processor2.apply(params, user));
+				if( processor2 != null ) return result(processor2.apply(params, user));
 				else return process(params);
 			}
 			
@@ -593,12 +621,12 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			 * You may override this method if you only need the validated input parameters.
 			 * @param params the validated input parameters
 			 * @return the endpoint response
-			 * @throws Exception if anything happens, the exception will be wrapped in an {@link HttpException}
+			 * @throws Exception if anything happens, the exception propagates as is
 			 * @see #process(Message)
 			 */
 			public Data process(Data params) throws Exception
 			{
-				if( processor3 != null ) return Data.of(processor3.apply(params));
+				if( processor3 != null ) return result(processor3.apply(params));
 				else return process();
 			}
 			
@@ -619,12 +647,12 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			 * Processes the request and generates a response.
 			 * You may override this method if you do not need any input parameters.
 			 * @return the endpoint response
-			 * @throws Exception if anything happens, the exception will be wrapped in an {@link HttpException}
+			 * @throws Exception if anything happens, the exception propagates as is
 			 * @see #process(Message)
 			 */
 			public Data process() throws Exception
 			{
-				if( processor4 != null ) return Data.of(processor4.get());
+				if( processor4 != null ) return result(processor4.get());
 				else return Data.of(null);
 			}
 			
