@@ -5,6 +5,7 @@ import java.util.function.Supplier;
 import aeonics.data.Data;
 import aeonics.entity.Message;
 import aeonics.http.Filter;
+import aeonics.http.HttpResponse;
 import aeonics.template.Parameter;
 import aeonics.template.Template;
 
@@ -15,28 +16,20 @@ public class CorsFilter extends Filter
 		public Data filter(Message request, Data response)
 		{
 			Data headers = response.get("headers");
+			// the CORS headers depend on the Origin of the request
+			HttpResponse.vary(headers, "Origin");
 			
-			// Access-Control-Allow-Origin
-			String acao = valueOf("origin").asString();
-			if( !acao.isBlank() )
-			{
-				if( acao.equals("*") )
-				{
-					if( !request.content().get("headers").isEmpty("origin") )
-						headers.put("Access-Control-Allow-Origin", request.content().get("headers").asString("origin")).put("Vary", "Origin");
-					else
-						headers.put("Access-Control-Allow-Origin", acao).put("Vary", "Origin");
-				}
-				else headers.put("Access-Control-Allow-Origin", acao);
-			}
+			// Access-Control-Allow-Origin: any origin by default, or only the configured ones
+			String origin = request.content().get("headers").asString("origin");
+			if( origin.isBlank() || !allowed(origin) ) return null;
+			headers.put("Access-Control-Allow-Origin", origin);
+			
+			// Access-Control-Allow-Credentials
+			if( valueOf("credentials").asBool() )
+				headers.put("Access-Control-Allow-Credentials", "true");
 			
 			if( request.content().asString("method").equals("OPTIONS") )
 			{
-				// Access-Control-Allow-Credentials
-				boolean acac = valueOf("credentials").asBool();
-				if( acac )
-					headers.put("Access-Control-Allow-Credentials", "true");
-				
 				// Access-Control-Allow-Methods
 				String acam = valueOf("methods").asString();
 				if( !acam.isBlank() )
@@ -60,6 +53,19 @@ public class CorsFilter extends Filter
 
 			return null;
 		}
+		
+		/**
+		 * Checks the request Origin against the configured origins: {@code *} allows every origin, otherwise the
+		 * Origin must be one of the comma-separated origins (compared case-insensitively)
+		 * @param origin the request Origin
+		 * @return true if the origin is allowed
+		 */
+		private boolean allowed(String origin)
+		{
+			for( String o : valueOf("origin").asString().split(",") )
+				if( o.strip().equals("*") || o.strip().equalsIgnoreCase(origin.strip()) ) return true;
+			return false;
+		}
 	}
 
 	protected Class<? extends CorsFilter.Type> defaultTarget() { return CorsFilter.Type.class; }
@@ -70,10 +76,10 @@ public class CorsFilter extends Filter
 	{
 		return super.template()
 			.summary("CORS")
-			.description("Adds the CORS headers the HTTP response.")
+			.description("Adds the CORS headers to the HTTP response.")
 			.add(new Parameter("credentials")
 				.summary("Access-Control-Allow-Credentials")
-				.description("The Access-Control-Allow-Credentials response header tells browsers whether the server allows cross-origin HTTP requests to include credentials. The value should be 'true' or 'false'.")
+				.description("The Access-Control-Allow-Credentials response header tells browsers whether the server allows cross-origin HTTP requests to include credentials. It is sent to allowed origins on every response. The value should be 'true' or 'false'.")
 				.rule(Parameter.Rule.BOOLEAN)
 				.format(Parameter.Format.BOOLEAN)
 				.optional(true)
@@ -81,28 +87,24 @@ public class CorsFilter extends Filter
 				)
 			.add(new Parameter("methods")
 				.summary("Access-Control-Allow-Methods")
-				.description("The Access-Control-Allow-Methods response header specifies one or more methods allowed when accessing a resource in response to a preflight request. The value shoud be a comma-delimited list of the allowed HTTP request methods. If the value '*' is used, the value is copied from the request 'Access-Control-Request-Method' header.")
+				.description("The Access-Control-Allow-Methods response header specifies one or more methods allowed when accessing a resource in response to a preflight request. The value should be a comma-delimited list of the allowed HTTP request methods. If the value '*' is used, the value is copied from the request 'Access-Control-Request-Method' header.")
 				.format(Parameter.Format.TEXT)
 				.optional(true)
 				.defaultValue("*")
-			// Access-Control-Request-Method
 				)
 			.add(new Parameter("origin")
 				.summary("Access-Control-Allow-Origin")
-				.description("The Access-Control-Allow-Origin response header indicates whether the response can be shared with requesting code from the given origin. Only a single origin can be specified. If the server supports clients from multiple origins, it must return the origin for the specific client making the request. If the value '*' is used, the value is copied from the request 'Host' header.")
+				.description("The origins allowed to share the response, as a comma-separated list, or '*' for every origin. An allowed request Origin is echoed in the Access-Control-Allow-Origin response header; a request from another origin gets no CORS header.")
 				.format(Parameter.Format.TEXT)
 				.optional(true)
 				.defaultValue("*")
 				)
-			// Host
-			// Vary: Origin
 			.add(new Parameter("headers")
 				.summary("Access-Control-Allow-Headers")
-				.description("The Access-Control-Allow-Headers response header is used in response to a preflight request which includes the Access-Control-Request-Headers to indicate which HTTP headers can be used during the actual request. The value shoulld be a list of headers, separated by commas. If the special value '*' is used, the value is copied from the request 'Access-Control-Request-Headers' header.")
+				.description("The Access-Control-Allow-Headers response header is used in response to a preflight request which includes the Access-Control-Request-Headers to indicate which HTTP headers can be used during the actual request. The value should be a list of headers, separated by commas. If the special value '*' is used, the value is copied from the request 'Access-Control-Request-Headers' header.")
 				.format(Parameter.Format.TEXT)
 				.optional(true)
 				.defaultValue("*")
 				);
-			// Access-Control-Request-Headers
 	}
 }
