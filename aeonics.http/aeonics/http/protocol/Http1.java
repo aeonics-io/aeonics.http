@@ -3,9 +3,11 @@ package aeonics.http.protocol;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import aeonics.data.Data;
@@ -374,8 +376,7 @@ public class Http1 implements HttpProtocol
 				}
 				else
 				{
-					if( state.i == state.mark ) state.lastName = ""; // empty parameter name
-					state.lastName = new String(data, state.mark, state.i - state.mark, StandardCharsets.US_ASCII);
+						state.lastName = new String(data, state.mark, state.i - state.mark, StandardCharsets.US_ASCII);
 				}
 				
 				if( state.isEncoded )
@@ -672,6 +673,7 @@ public class Http1 implements HttpProtocol
 		int len = state.contentLength - state.partial.size();
 		state.partial.write(data, state.mark, len);
 		state.i += len;
+		state.bodySize = state.contentLength;
 		// the body is complete: a client that did not wait needs no go-ahead
 		state.expectContinue = false;
 		// from here on, the entire body is stored in state.partial
@@ -681,244 +683,322 @@ public class Http1 implements HttpProtocol
 		// =====================
 		
 		String contentType = state.request.get("headers").asString("content-type");
+		String mediaType = mediaType(contentType);
 		data = state.partial.toByteArray();
 		state.partial.reset();
 		
-		if( contentType.startsWith("application/x-www-form-urlencoded") )
+		if( mediaType.equals("application/x-www-form-urlencoded") )
 		{
 			decodeUrlencodedBody(data, state.request);
 		}
-		else if( contentType.startsWith("application/json") )
+		else if( mediaType.equals("application/json") )
 		{
-			Data post = Json.decode(new String(data, StandardCharsets.UTF_8));
-			if( post.isMap() )
+			Data post = decodeJson(new String(data, StandardCharsets.UTF_8));
+			if( post != null && post.isMap() )
 				state.request.put("post", post);
 			state.request.put("body", new String(data, StandardCharsets.ISO_8859_1));
 		}
-		else if( contentType.startsWith("multipart/form-data;") )
+		else if( mediaType.equals("multipart/form-data") )
 		{
 			decodeMultipartBody(data, state.request, contentType);
 		}
-		else if( contentType.isEmpty() )
-		{
-			// check if this is not x-www-form-urlencoded anyway
-			boolean amp = false, equal = false;
-			for( byte b : data )
-			{
-				if( b == '&' ) { amp = true; if( equal ) break; }
-				else if( b == '=' )  { equal = true; if( amp ) break; }
-			}
-			
-			if( amp && equal )
-				decodeUrlencodedBody(data, state.request);
-			else
-				state.request.put("body", new String(data, StandardCharsets.ISO_8859_1));
-		}
-		else
+		else // no Content-Type or another type: only the raw body is kept
 			state.request.put("body", new String(data, StandardCharsets.ISO_8859_1));
 		
 		state.mode = Mode.MODE_8_COMPLETE;
 	}
 	
+	/**
+	 * Decodes an application/x-www-form-urlencoded body as the WHATWG URL Standard parser does: the body is split
+	 * on {@code &}, empty sequences are skipped, then each one is split on its first {@code =}. A name without
+	 * {@code =} has an empty value.
+	 * @param data the body
+	 * @param request the request to fill
+	 * @throws HttpParseException if an escape is malformed or the bytes are not valid UTF-8
+	 */
 	private static void decodeUrlencodedBody(byte[] data, Data request) throws HttpParseException
 	{
-		boolean isEncoded = false, isKey = true;
-		byte b = 0;
-		String key = null;
-		int i = 0, mark = 0;
-		for( ; i < data.length; i++)
+		for( int start = 0, end = 0; start < data.length; start = end + 1 )
 		{
-			b = data[i];
-			if( b == '%' || b == '+' ) isEncoded = true;
-			else if( b == '=' )
-			{
-				if( !isKey )
-					throw new HttpParseException("Illegal character in urlencoded body value");
-				
-				key = new String(data, mark, i - mark, StandardCharsets.US_ASCII);
-				if( isEncoded )
-				{
-					key = java.net.URLDecoder.decode(key, StandardCharsets.UTF_8);
-					isEncoded = false;
-				}
-				
-				mark = i+1;
-				isKey = false;
-			}
-			else if( b == '&' )
-			{
-				if( isKey ) // name without value
-				{
-					key = new String(data, mark, i - mark, StandardCharsets.US_ASCII);
-					if( isEncoded )
-					{
-						key = java.net.URLDecoder.decode(key, StandardCharsets.UTF_8);
-						isEncoded = false;
-					}
-					
-					request.get("post").put(key, Data.empty());
-					key = null;
-					mark = i+1;
-				}
-				else
-				{
-					String value = new String(data, mark, i - mark, StandardCharsets.US_ASCII);
-					
-					if( isEncoded )
-					{
-						value = java.net.URLDecoder.decode(value, StandardCharsets.UTF_8);
-						isEncoded = false;
-					}
-					
-					request.get("post").put(key, value);
-					
-					key = null;
-					mark = i+1;
-					isKey = true;
-				}
-			}
-		}
-		
-		if( isKey )
-		{
-			key = new String(data, mark, i - mark, StandardCharsets.US_ASCII);
-			if( isEncoded )
-				key = java.net.URLDecoder.decode(key, StandardCharsets.UTF_8);
+			end = start;
+			while( end < data.length && data[end] != '&' ) end++;
+			if( end == start ) continue;
 			
-			request.get("post").put(key, Data.empty());
-		}
-		else
-		{
-			String value = new String(data, mark, i - mark, StandardCharsets.US_ASCII);
-			if( isEncoded )
-				value = java.net.URLDecoder.decode(value, StandardCharsets.UTF_8);
+			int equal = start;
+			while( equal < end && data[equal] != '=' ) equal++;
 			
-			request.get("post").put(key, value);
+			String name = decodeForm(data, start, equal);
+			if( equal == end ) request.get("post").put(name, Data.empty());
+			else request.get("post").put(name, decodeForm(data, equal + 1, end));
 		}
 	}
 	
+	/**
+	 * Decodes a multipart/form-data body (RFC 7578 over RFC 2046 sec. 5.1). The boundary is the {@code boundary}
+	 * parameter of the Content-Type, 1 to 70 characters. Every delimiter is a CRLF followed by {@code --} and the
+	 * boundary, except the first one which may open the body. The preamble and the epilogue are ignored, the body
+	 * must be closed by the close delimiter, every part has a name. A file part is kept as raw bytes, a text part is
+	 * decoded with its charset, UTF-8 when none is given.
+	 * @param data the body
+	 * @param request the request to fill
+	 * @param contentType the Content-Type of the request
+	 * @throws HttpParseException if the body is not a well-formed multipart body
+	 */
 	private static void decodeMultipartBody(byte[] data, Data request, String contentType) throws HttpParseException
 	{
-		String boundary = contentType.substring(contentType.indexOf('=')+1, contentType.length());
-		boundary = StringUtils.trim(boundary, ' ', '"');
-		
-		if( boundary.length() < 1 || boundary.length() > 69 || data.length < boundary.length()+4 )
+		String boundary = parameter(contentType, "boundary");
+		if( boundary == null || boundary.isEmpty() || boundary.length() > 70 )
 			throw new HttpParseException("Invalid multipart boundary");
 		
-		byte[] bboundary = ("--"+boundary).getBytes(StandardCharsets.US_ASCII);
-		Mode mode = Mode.MODE_6_HEADER_NAME;
-		int i = 0, mark = 0;
-		String name = null;
-		String filename = null;
-		String mime = null;
-		String header = null;
+		byte[] delimiter = ("\r\n--" + boundary).getBytes(StandardCharsets.ISO_8859_1);
 		
-		// skip preamble
-		for( ; i < data.length-bboundary.length; i++ )
+		// the first delimiter may open the body, without the CRLF that belongs to it
+		int i;
+		if( data.length >= delimiter.length - 2 && Arrays.equals(data, 0, delimiter.length - 2, delimiter, 2, delimiter.length) ) i = delimiter.length - 2;
+		else
 		{
-			if( isAt(data, bboundary, i) )
-				break;
+			i = indexOf(data, delimiter, 0);
+			if( i < 0 )
+				throw new HttpParseException("Missing multipart delimiter");
+			i += delimiter.length;
 		}
-		mark = i;
 		
-		byte b = 0;
-		for( ; i < data.length-2; i++ )
+		while( true )
 		{
-			b = data[i];
-			if( b == '-' )
+			// the close delimiter ends the body, the epilogue is ignored
+			if( i + 1 < data.length && data[i] == '-' && data[i+1] == '-' )
+				return;
+			
+			// RFC 2046 sec. 5.1.1: transport padding, then CRLF
+			while( i < data.length && (data[i] == ' ' || data[i] == '\t') ) i++;
+			if( i + 1 >= data.length || data[i] != '\r' || data[i+1] != '\n' )
+				throw new HttpParseException("Malformed multipart delimiter");
+			i += 2;
+			
+			String name = null, filename = null, mime = null;
+			while( true )
 			{
-				if( isAt(data, bboundary, i) )
+				int eol = indexOf(data, CRLF, i);
+				if( eol < 0 )
+					throw new HttpParseException("Malformed multipart headers");
+				if( eol == i ) { i += 2; break; }
+				
+				// RFC 7578 sec. 4.2: a file name may be sent as raw UTF-8
+				String line = decode(data, i, eol - i, StandardCharsets.UTF_8, "multipart header");
+				i = eol + 2;
+				for( int c = 0; c < line.length(); c++ )
+					if( Character.isISOControl(line.charAt(c)) && line.charAt(c) != '\t' )
+						throw new HttpParseException("Control character in multipart header");
+				
+				int colon = line.indexOf(':');
+				if( colon < 1 )
+					throw new HttpParseException("Malformed multipart header");
+				String header = line.substring(0, colon).strip().toLowerCase(Locale.ROOT);
+				String value = line.substring(colon + 1).strip();
+				
+				if( header.equals("content-type") ) mime = value;
+				else if( header.equals("content-disposition") )
 				{
-					i += bboundary.length;
-				
-					// end of multipart, return
-					boolean end = (data[i] == '-' && data[i+1] == '-' );
-				
-					if( !end && (data[i] != '\r' || data[++i] != '\n') )
-						throw new HttpParseException("Malformed multipart line ending");
-					
-					if( mode == Mode.MODE_7_BODY )
-					{
-						// end of previous part
-						if( filename != null )
-						{
-							if( mime == null ) mime = "application/octet-stream";
-							request.get("files").put(name, Data.map()
-								.put("name", filename)
-								.put("mime", mime)
-								.put("content", new String(data, mark, i - mark - bboundary.length - (end?2:3), StandardCharsets.ISO_8859_1))
-							);
-						}
-						else if( mime != null && mime.equals("application/json") )
-							request.get("post").put(name, Json.decode(new String(data, mark, i - mark - bboundary.length - (end?2:3), StandardCharsets.ISO_8859_1)));
-						else
-							request.get("post").put(name, new String(data, mark, i - mark - bboundary.length - (end?2:3), StandardCharsets.ISO_8859_1));
-						
-						name = null;
-						filename = null;
-						mime = null;
-						
-						if( end ) return;
-					}
-					else if( end && mode == Mode.MODE_6_HEADER_NAME )
-					{
-						// no data: only the terminating boundary
-						return;
-					}
-					else if( end ) throw new HttpParseException("Premature end of multipart");
-						
-					mode = Mode.MODE_6_HEADER_NAME;
-					mark = i+1;
-				}
-			}
-			else if( b == ':' && mode == Mode.MODE_6_HEADER_NAME )
-			{
-				header = new String(data, mark, i - mark, StandardCharsets.US_ASCII).toLowerCase();
-				
-				if( !header.equals("content-disposition") && !header.equals("content-type") )
-					throw new HttpParseException("Illegal multipart header");
-					
-				mark = i+1;
-				mode = Mode.MODE_6_HEADER_VALUE;
-			}
-			else if( b == '\r' && mode == Mode.MODE_6_HEADER_VALUE )
-			{
-				if( data[++i] != '\n' ) throw new HttpParseException("Malformed multipart header line ending");
-				
-				String value = new String(data, mark, i - mark - 1, StandardCharsets.ISO_8859_1);
-				
-				if( header.equals("content-type") ) mime = value.strip();
-				else // content-disposition
-				{
-					// empty parameters (";;") carry nothing and are skipped
-					String[] parts = Arrays.stream(StringUtils.split(value, ";")).filter((p) -> !p.isBlank()).toArray(String[]::new);
-					if( parts.length < 2 || !parts[0].strip().equalsIgnoreCase("form-data") )
+					if( !mediaType(value).equals("form-data") )
 						throw new HttpParseException("Invalid multipart content disposition");
-					
-					// This is not totally correct parsing. It could lead to improper values if the header is malformed or contains weird values.
-					// In such cases we dont really care, at worst it will not yield the proper intent which is as bad as the fact that the request is malformed.
-					// There is no vulnerability possible here because any valid parsing could contain the same values as this laxist parsing anyway.
-					
-					if( parts[1].trim().toLowerCase().startsWith("name") ) name = StringUtils.trim(parts[1].trim().substring(4), ' ', '=', '"');
-					else if( parts[1].trim().toLowerCase().startsWith("filename") ) filename = StringUtils.trim(parts[1].trim().substring(8), ' ', '=', '"', '*');
-					if( parts.length > 2 && parts[2].trim().toLowerCase().startsWith("name") ) name = StringUtils.trim(parts[2].trim().substring(4), ' ', '=', '"');
-					else if( parts.length > 2 && parts[2].trim().toLowerCase().startsWith("filename") ) filename = StringUtils.trim(parts[2].trim().substring(8), ' ', '=', '"', '*');
-					
-					if( name == null ) throw new HttpParseException("Invalid nameless multipart");
+					name = parameter(value, "name");
+					filename = parameter(value, "filename");
+				}
+				else
+					throw new HttpParseException("Illegal multipart header");
+			}
+			
+			if( name == null )
+				throw new HttpParseException("Invalid nameless multipart");
+			
+			int end = indexOf(data, delimiter, i);
+			if( end < 0 )
+				throw new HttpParseException("Missing multipart close delimiter");
+			
+			if( filename != null )
+			{
+				request.get("files").put(name, Data.map()
+					.put("name", filename)
+					.put("mime", mime == null ? "application/octet-stream" : mime)
+					.put("content", new String(data, i, end - i, StandardCharsets.ISO_8859_1))
+				);
+			}
+			else
+			{
+				Charset charset = StandardCharsets.UTF_8;
+				String charsetName = mime == null ? null : parameter(mime, "charset");
+				if( charsetName != null )
+				{
+					try { charset = Charset.forName(charsetName); }
+					catch(IllegalArgumentException e) { throw new HttpParseException("Unsupported multipart charset"); }
 				}
 				
-				mark = i+1;
-				mode = Mode.MODE_6_HEADER_NAME;
+				String text = decode(data, i, end - i, charset, "multipart part");
+				// a JSON part that does not decode is kept as text, as a JSON body keeps its raw body
+				Data json = mime != null && mediaType(mime).equals("application/json") ? decodeJson(text) : null;
+				if( json != null )
+					request.get("post").put(name, json);
+				else
+					request.get("post").put(name, text);
 			}
-			else if( b == '\r' && mode == Mode.MODE_6_HEADER_NAME )
+			
+			i = end + delimiter.length;
+		}
+	}
+	
+	private static final byte[] CRLF = { '\r', '\n' };
+	
+	/**
+	 * Decodes a JSON text
+	 * @param text the JSON text
+	 * @return the decoded value, or null if the decoder refuses the text
+	 */
+	private static Data decodeJson(String text)
+	{
+		try { return Json.decode(text); }
+		catch(RuntimeException e) { return null; }
+	}
+	
+	/**
+	 * Decodes application/x-www-form-urlencoded bytes: {@code +} is a space and the escapes are UTF-8.
+	 * Decoded control characters are kept, a form value may hold line breaks.
+	 * @param data the raw bytes
+	 * @param from the first byte, included
+	 * @param to the last byte, excluded
+	 * @return the decoded text
+	 * @throws HttpParseException if an escape is malformed or the bytes are not valid UTF-8
+	 */
+	private static String decodeForm(byte[] data, int from, int to) throws HttpParseException
+	{
+		ByteArrayOutputStream out = new ByteArrayOutputStream(to - from);
+		for( int i = from; i < to; i++ )
+		{
+			byte b = data[i];
+			if( b == '+' ) out.write(' ');
+			else if( b != '%' ) out.write(b);
+			else
 			{
-				if( data[++i] != '\n' ) throw new HttpParseException("Malformed multipart header line ending");
-				if( data.length < (i+2+bboundary.length) ) 
-					throw new HttpParseException("Malformed multipart body");
-				mark = i+1;
-				mode = Mode.MODE_7_BODY;
+				int high = i + 2 < to ? Character.digit(data[i+1], 16) : -1;
+				int low = high >= 0 ? Character.digit(data[i+2], 16) : -1;
+				if( low < 0 )
+					throw new HttpParseException("Malformed escape in form data");
+				out.write((high << 4) | low);
+				i += 2;
 			}
 		}
+		return decode(out.toByteArray(), 0, out.size(), StandardCharsets.UTF_8, "form data");
+	}
+	
+	/**
+	 * Decodes bytes strictly: a malformed or unmappable sequence is refused rather than replaced
+	 * @param data the bytes
+	 * @param offset the first byte
+	 * @param length the number of bytes
+	 * @param charset the charset
+	 * @param what what is decoded, for the logs
+	 * @return the decoded text
+	 * @throws HttpParseException if the bytes are not valid in the charset
+	 */
+	private static String decode(byte[] data, int offset, int length, Charset charset, String what) throws HttpParseException
+	{
+		try
+		{
+			return charset.newDecoder()
+				.onMalformedInput(CodingErrorAction.REPORT)
+				.onUnmappableCharacter(CodingErrorAction.REPORT)
+				.decode(ByteBuffer.wrap(data, offset, length))
+				.toString();
+		}
+		catch(CharacterCodingException e)
+		{
+			throw new HttpParseException("Invalid " + charset.name() + " in " + what);
+		}
+	}
+	
+	/**
+	 * Returns the media type of a Content-Type, or the disposition type of a Content-Disposition:
+	 * the value before its parameters, in lowercase (RFC 9110 sec. 8.3.1)
+	 * @param value the header value
+	 * @return the media type in lowercase, empty if there is none
+	 */
+	private static String mediaType(String value)
+	{
+		int semicolon = value.indexOf(';');
+		return (semicolon < 0 ? value : value.substring(0, semicolon)).strip().toLowerCase(Locale.ROOT);
+	}
+	
+	/**
+	 * Returns a parameter of a header value (RFC 9110 sec. 5.6.6): the parameters follow the first {@code ;},
+	 * their names are case-insensitive and their values are a token or a quoted string, which may hold a {@code ;}.
+	 * @param value the header value
+	 * @param name the parameter name
+	 * @return the first value of the parameter, unquoted, or null if it is absent
+	 * @throws HttpParseException if the parameters are malformed
+	 */
+	private static String parameter(String value, String name) throws HttpParseException
+	{
+		int i = value.indexOf(';');
+		while( i >= 0 && i < value.length() )
+		{
+			// i is on a ';': skip it and the whitespace, an empty parameter carries nothing
+			i++;
+			while( i < value.length() && (value.charAt(i) == ' ' || value.charAt(i) == '\t') ) i++;
+			if( i == value.length() ) break;
+			if( value.charAt(i) == ';' ) continue;
+			
+			int equal = value.indexOf('=', i);
+			if( equal < 0 )
+				throw new HttpParseException("Malformed header parameter");
+			String key = value.substring(i, equal).strip();
+			i = equal + 1;
+			
+			String v;
+			if( i < value.length() && value.charAt(i) == '"' )
+			{
+				StringBuilder quoted = new StringBuilder();
+				for( i++; i < value.length() && value.charAt(i) != '"'; i++ )
+				{
+					if( value.charAt(i) == '\\' ) i++;
+					if( i < value.length() ) quoted.append(value.charAt(i));
+				}
+				if( i >= value.length() )
+					throw new HttpParseException("Unterminated quoted header parameter");
+				v = quoted.toString();
+				i++;
+				while( i < value.length() && (value.charAt(i) == ' ' || value.charAt(i) == '\t') ) i++;
+				if( i < value.length() && value.charAt(i) != ';' )
+					throw new HttpParseException("Malformed header parameter");
+			}
+			else
+			{
+				int semicolon = value.indexOf(';', i);
+				v = value.substring(i, semicolon < 0 ? value.length() : semicolon).strip();
+				i = semicolon < 0 ? value.length() : semicolon;
+			}
+			
+			if( key.equalsIgnoreCase(name) ) return v;
+		}
+		return null;
+	}
+	
+	/**
+	 * Finds the bytes of the needle in the haystack
+	 * @param haystack the bytes to search
+	 * @param needle the bytes to find
+	 * @param from the first haystack index to search
+	 * @return the index of the needle, or -1 if it is not found
+	 */
+	private static int indexOf(byte[] haystack, byte[] needle, int from)
+	{
+		outer:
+		for( int i = from; i <= haystack.length - needle.length; i++ )
+		{
+			for( int j = 0; j < needle.length; j++ )
+				if( haystack[i + j] != needle[j] )
+					continue outer;
+			return i;
+		}
+		return -1;
 	}
 	
 	/**
@@ -963,15 +1043,15 @@ public class Http1 implements HttpProtocol
 	}
 	
 	/**
-	 * Decodes a query name or value as application/x-www-form-urlencoded in UTF-8
-	 * @param value the raw name or value
+	 * Decodes a query name or value as application/x-www-form-urlencoded
+	 * @param value the raw ASCII name or value
 	 * @return the decoded name or value
-	 * @throws HttpParseException if an escape is malformed
+	 * @throws HttpParseException if an escape is malformed or the bytes are not valid UTF-8
 	 */
 	private static String decodeQuery(String value) throws HttpParseException
 	{
-		try { return java.net.URLDecoder.decode(value, StandardCharsets.UTF_8); }
-		catch(IllegalArgumentException e) { throw new HttpParseException("Malformed escape in Query String"); }
+		byte[] raw = value.getBytes(StandardCharsets.US_ASCII);
+		return decodeForm(raw, 0, raw.length);
 	}
 	
 	/**
@@ -1011,20 +1091,7 @@ public class Http1 implements HttpProtocol
 			i += 2;
 		}
 		
-		String decoded;
-		try
-		{
-			decoded = StandardCharsets.UTF_8.newDecoder()
-				.onMalformedInput(CodingErrorAction.REPORT)
-				.onUnmappableCharacter(CodingErrorAction.REPORT)
-				.decode(ByteBuffer.wrap(out.toByteArray()))
-				.toString();
-		}
-		catch(CharacterCodingException e)
-		{
-			throw new HttpParseException("Invalid UTF-8 in URI");
-		}
-		
+		String decoded = decode(out.toByteArray(), 0, out.size(), StandardCharsets.UTF_8, "URI");
 		for( int i = 0; i < decoded.length(); i++ )
 			if( Character.isISOControl(decoded.charAt(i)) )
 				throw new HttpParseException("Control character in URI");
@@ -1071,15 +1138,6 @@ public class Http1 implements HttpProtocol
 			if( (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ) continue;
 			if( "!#$%&'*+-.^_`|~".indexOf(c) < 0 ) return false;
 		}
-		return true;
-	}
-	
-	private static boolean isAt(byte[] data, byte[] boundary, int i)
-	{
-		if( data.length-i < (boundary.length + 2)) return false;
-		for( int j = 0; j < boundary.length; i++, j++)
-			if( data[i] != boundary[j] ) 
-				return false;
 		return true;
 	}
 }
