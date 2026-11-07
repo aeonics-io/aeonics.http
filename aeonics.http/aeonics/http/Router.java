@@ -2,6 +2,7 @@ package aeonics.http;
 
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.function.Supplier;
 
@@ -27,12 +28,32 @@ public class Router extends Action
 		private Function<Message, Data> notFoundHandler = null;
 		public Action.Type onNotFound(Function<Message, Data> handler) { notFoundHandler = handler; return this; }
 		
+		/**
+		 * Matches the virtual host against the host name of the Host header (RFC 9110 sec. 7.2):
+		 * the port is not part of it and host names compare case-insensitively (RFC 3986 sec. 3.2.2).
+		 * Host words are delimited by <code>.</code>.
+		 * @param host the Host header value
+		 * @return true if the host name matches the virtual host
+		 */
+		private boolean hostMatches(String host)
+		{
+			if( host == null ) return false;
+			// an IP literal is enclosed in brackets and contains colons, a host name contains none
+			int end = host.startsWith("[") ? host.indexOf(']') + 1 : host.indexOf(':');
+			if( end > 0 ) host = host.substring(0, end);
+			String pattern = valueOf("host").asString();
+			return StringUtils.simplePathMatches(pattern == null ? null : pattern.toLowerCase(Locale.ROOT), host.toLowerCase(Locale.ROOT),
+				StringUtils.defaultWordWildcards, StringUtils.defaultGlobalWildcards, StringUtils.defaultNegators, hostWordDelimiters);
+		}
+		
+		private static final char[] hostWordDelimiters = new char[] { '.' };
+		
 		@Override
 		public Message process(Message message, String input, String output)
 		{
 			if( !output.equals("response") )
 				return null;
-			boolean matches = StringUtils.simplePathMatches(valueOf("host").asString(), message.content().get("headers").asString("host"))
+			boolean matches = hostMatches(message.content().get("headers").asString("host"))
 				&& StringUtils.simplePathMatches(valueOf("path").asString(), message.content().asString("path"));
 			// leave the request to another router unless this one is the sole responder
 			if( !matches && !valueOf("strict").asBool() )
@@ -286,7 +307,7 @@ public class Router extends Action
 			.description("Routes the HTTP request to the proper related endpoint.")
 			.add(new Parameter("host")
 				.summary("Virtual Host")
-				.description("A wildcard filter to match the requested host. Use this parameter to apply virtual host routing. Default: '#'.")
+				.description("A wildcard filter to match the requested host name, words delimited by '.'. The port is ignored and the comparison is case-insensitive. Use this parameter to apply virtual host routing. Default: '#'.")
 				.format(Parameter.Format.TEXT)
 				.rule(Parameter.Rule.WILDCARD_PATH)
 				.optional(true)
@@ -294,7 +315,7 @@ public class Router extends Action
 				)
 			.add(new Parameter("path")
 				.summary("Virtual Path")
-				.description("A wildcard filter to restrict the delivered URLs. Default: '#'.")
+				.description("A wildcard filter to restrict the delivered URLs, words delimited by '/'. Default: '#'.")
 				.format(Parameter.Format.TEXT)
 				.rule(Parameter.Rule.WILDCARD_PATH)
 				.optional(true)
