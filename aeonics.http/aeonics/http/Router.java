@@ -247,6 +247,9 @@ public class Router extends Action
 				data.put("code", ((HttpException) error).code)
 					.put("body", ((HttpException) error).data)
 					.put("mime", "application/json");
+				// the internal cause of an HTTP error is not sent to the client: it is logged
+				if( error.getCause() != null )
+					Manager.of(Logger.class).info(Endpoint.class, error);
 			}
 			else
 			{
