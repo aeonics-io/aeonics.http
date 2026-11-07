@@ -20,6 +20,7 @@ import aeonics.template.Channel;
 import aeonics.template.Parameter;
 import aeonics.template.Relationship;
 import aeonics.util.Functions.Function;
+import aeonics.util.Json;
 import aeonics.util.StringUtils;
 import aeonics.util.Tuples.Tuple;
 
@@ -107,7 +108,10 @@ public class Router extends Action
 		private Data dataResponse(Data data)
 		{
 			if( data == null ) data = Data.empty();
-			if( !data.isMap() || !data.asBool("isHttpResponse") ) data = Data.map().put("isHttpResponse", true).put("body", data).put("mime", "application/json");
+			if( !data.isMap() || !data.asBool("isHttpResponse") )
+			{
+				data = Data.map().put("isHttpResponse", true).put("body", json(data)).put("mime", "application/json");
+			}
 			
 			if( !data.isNumber("code") ) data.put("code", HttpResponse.status(data));
 			if( !data.isMap("headers") ) data.put("headers", Data.map());
@@ -140,6 +144,18 @@ public class Router extends Action
 					if( r.a != null ) filters.add((Filter.Type) r.a);
 			}
 			return filters;
+		}
+		
+		/**
+		 * Returns a body sent as JSON: a plain value is encoded (a string is quoted, a number or boolean is its
+		 * literal), a map or list is sent as its JSON representation, an empty value stays empty
+		 * @param body the body
+		 * @return the body to send as JSON
+		 */
+		private static Data json(Data body)
+		{
+			if( body == null || body.isMap() || body.isList() || body.isEmpty() ) return body;
+			return Data.of(Json.encode(body));
 		}
 		
 		private Data requestFilters(Message request) throws Exception
@@ -246,7 +262,7 @@ public class Router extends Action
 			if( error instanceof HttpException )
 			{
 				data.put("code", ((HttpException) error).code)
-					.put("body", ((HttpException) error).data)
+					.put("body", json(((HttpException) error).data))
 					.put("mime", "application/json");
 				// the internal cause of an HTTP error is not sent to the client: it is logged
 				if( error.getCause() != null )
