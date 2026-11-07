@@ -15,7 +15,7 @@ public abstract class Filter extends Item<Filter.Type>
 		 * 
 		 * @see Endpoint.Type#process(Message) for the response content and structure
 		 * @param request the incoming request
-		 * @return To abort the processing and send an error, throw an Exception. 
+		 * @return To abort the processing and send an error, throw: an HttpException is sent with its code, anything else as a generic 500.
 		 * 		To continue the filter chain, return null (the request object can sill be altered).
 		 * 		To stop the filter chain and prevent processing, return the response to send directly.
 		 */
@@ -27,7 +27,7 @@ public abstract class Filter extends Item<Filter.Type>
 		 * @see Endpoint.Type#process(Message) for the response content and structure
 		 * @param request the incoming request
 		 * @param response the generated response
-		 * @return To overwrite the response with an error, throw an Exception. 
+		 * @return To overwrite the response with an error, throw: an HttpException is sent with its code, anything else as a generic 500.
 		 * 		To continue the filter chain, return null (the response object can sill be altered).
 		 * 		To stop the filter chain, return the response to send directly.
 		 */

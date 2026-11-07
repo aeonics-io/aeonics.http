@@ -72,11 +72,12 @@ public class Router extends Action
 				if( response == null && notFoundHandler != null ) response = notFoundHandler.apply(message);
 				if( response == null ) throw new HttpException(404);
 			}
-			catch(Exception t)
+			// an Error (a stack overflow in an endpoint, a missing class) is answered as any other failure
+			catch(Throwable t)
 			{
 				response = handleError(t, message);
 			}
-
+			
 			// every response, short-circuited, error or normal, goes through the response filters
 			return finalizeResponse(message, responseFilters(message, dataResponse(response)), start);
 		}
@@ -210,7 +211,7 @@ public class Router extends Action
 					Data override = f.filter(request, response);
 					if( override != null ) return dataResponse(override);
 				}
-				catch(Exception t)
+				catch(Throwable t)
 				{
 					response = dataResponse(handleError(t, request));
 				}
@@ -233,13 +234,13 @@ public class Router extends Action
 		private static final AutoCloseable NO_MONITOR = () -> {};
 		
 		/**
-		 * Builds the error response. An HTTP exception is sent with its code and data. Any other exception is a
-		 * 500 with a generic message: the details are logged, no internal message reaches the client.
+		 * Builds the error response. An HTTP exception is sent with its code and data. Any other exception or error
+		 * is a 500 with a generic message: the details are logged, no internal message reaches the client.
 		 * @param error the error
 		 * @param request the request
 		 * @return the error response
 		 */
-		private Data handleError(Exception error, Message request)
+		private Data handleError(Throwable error, Message request)
 		{
 			Data data = Data.map().put("isHttpResponse", true);
 			if( error instanceof HttpException )
@@ -263,15 +264,15 @@ public class Router extends Action
 					data.get("code"),
 					request.content().asString("method"),
 					request.content().asString("path"));
-
+			
 			return data;
 		}
 		
 		private static final String[] DAYS = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
-	    private static final String[] MONTHS = {"Dec", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-
-	    private volatile String dateCache = null;
-	    private volatile long dateAt = 0;
+		private static final String[] MONTHS = {"Dec", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+	
+		private volatile String dateCache = null;
+		private volatile long dateAt = 0;
 		private String getDate()
 		{
 			long currentTimeSeconds = System.currentTimeMillis() / 1000;
@@ -307,12 +308,12 @@ public class Router extends Action
 			return dateCache;
 		}
 	}
-
+	
 	@Override
 	protected Class<? extends Router.Type> defaultTarget() { return Router.Type.class; }
 	@Override
 	protected Supplier<? extends Router.Type> defaultCreator() { return Router.Type::new; }
-
+	
 	@Override
 	public Action.Template template()
 	{
