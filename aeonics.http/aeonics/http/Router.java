@@ -110,7 +110,10 @@ public class Router extends Action
 			
 			if( !data.isNumber("code") ) data.put("code", HttpResponse.status(data));
 			if( !data.isMap("headers") ) data.put("headers", Data.map());
-			if( !data.get("headers").isEmpty("Content-Type") && data.isEmpty("mime") ) data.put("mime", data.get("headers").get("Content-Type"));
+			// the mime is the one source of the Content-Type: a Content-Type header, whatever its case, only fills it
+			String type = HttpResponse.header(data.get("headers"), "Content-Type");
+			if( !type.isEmpty() && data.isEmpty("mime") ) data.put("mime", type);
+			HttpResponse.removeHeader(data.get("headers"), "Content-Type");
 			if( data.isEmpty("mime") ) data.put("mime", data.isMap("body") || data.isList("body") ? "application/json" : "application/octet-stream");
 			if( data.isEmpty("status") ) data.put("status", HttpResponse.reason(data.asInt("code")));
 			

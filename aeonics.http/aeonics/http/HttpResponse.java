@@ -3,6 +3,9 @@ package aeonics.http;
 import java.net.URLEncoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -30,24 +33,21 @@ public class HttpResponse extends Destination
 				Data h = c.get("headers");
 				
 				// FIX Content-Length AND Content-Type
-				Charset charset = StandardCharsets.ISO_8859_1;
+				// an encoded body is already the octets to send, one char per octet
 				String mime = c.asString("mime");
-				if( !h.containsKey("Content-Encoding") && (mime.startsWith("text/") || mime.startsWith("application/json")) )
+				Charset charset = StandardCharsets.ISO_8859_1;
+				if( header(h, "Content-Encoding").isEmpty() )
 				{
-					int i = mime.indexOf("charset=");
-					if( i < 0 ) { mime += "; charset=UTF-8"; charset = StandardCharsets.UTF_8; }
-					else
-					{
-						try { charset = Charset.forName(mime.substring(i)); }
-						catch(Exception e) { Manager.of(Logger.class).fine(getClass(), e); }
-					}
+					charset = charset(mime);
+					mime = contentType(mime);
 				}
 				byte[] body = c.asString("body").getBytes(charset);
+				// the mime is the one source of the Content-Type, the body the one source of the Content-Length
+				removeHeader(h, "Content-Length");
+				removeHeader(h, "Content-Type");
 				h.put("Content-Length", body.length);
 				if( body.length > 0 )
 					h.put("Content-Type", mime);
-				else
-					h.remove("Content-Type");
 				
 				code = c.asInt("code");
 				
@@ -131,6 +131,143 @@ public class HttpResponse extends Destination
 			.summary("Http Response")
 			.description("Formats and sends an HTTP response to the origin network connection.")
 			;
+	}
+	
+	/**
+	 * Returns the charset a body of this media type is sent in. A text type ({@code text/*} or
+	 * {@code application/json}) is sent in the charset its {@code charset} parameter names, UTF-8 when there is
+	 * none or it is not supported. Any other body is raw octets, one char per octet (ISO-8859-1).
+	 * @param mime the media type, with its parameters
+	 * @return the charset of the body
+	 */
+	public static Charset charset(String mime)
+	{
+		if( !isText(mime) ) return StandardCharsets.ISO_8859_1;
+		String name = parameter(mime, "charset");
+		if( !supported(name) ) return StandardCharsets.UTF_8;
+		return Charset.forName(name);
+	}
+	
+	/**
+	 * Returns the Content-Type to send for this media type: it names the charset a text body is sent in. A text
+	 * type without a {@code charset} parameter, or with an unsupported one, gets {@code charset=UTF-8}.
+	 * @param mime the media type, with its parameters
+	 * @return the Content-Type value
+	 */
+	public static String contentType(String mime)
+	{
+		if( !isText(mime) ) return mime;
+		String name = parameter(mime, "charset");
+		if( supported(name) ) return mime;
+		
+		// drop an unsupported charset parameter, the body is sent in UTF-8
+		StringBuilder type = new StringBuilder();
+		for( String part : mime.split(";") )
+		{
+			int equal = part.indexOf('=');
+			if( equal > 0 && part.substring(0, equal).strip().equalsIgnoreCase("charset") ) continue;
+			if( type.length() > 0 ) type.append(';');
+			type.append(part);
+		}
+		return type.append("; charset=UTF-8").toString();
+	}
+	
+	/**
+	 * Checks whether a charset name is present, well-formed and supported
+	 * @param name the charset name, may be null
+	 * @return true if the charset can be used
+	 */
+	private static boolean supported(String name)
+	{
+		try { return name != null && Charset.isSupported(name); }
+		catch(IllegalArgumentException e) { return false; }
+	}
+	
+	/**
+	 * Checks whether a media type is text: {@code text/*} or {@code application/json}
+	 * @param mime the media type, with its parameters
+	 * @return true if the body is text
+	 */
+	private static boolean isText(String mime)
+	{
+		int semicolon = mime.indexOf(';');
+		String type = (semicolon < 0 ? mime : mime.substring(0, semicolon)).strip().toLowerCase(Locale.ROOT);
+		return type.startsWith("text/") || type.equals("application/json");
+	}
+	
+	/**
+	 * Returns a parameter of a media type, unquoted, or null if it is absent
+	 * @param mime the media type, with its parameters
+	 * @param name the parameter name, case-insensitive
+	 * @return the parameter value or null
+	 */
+	private static String parameter(String mime, String name)
+	{
+		String[] parts = mime.split(";");
+		for( int i = 1; i < parts.length; i++ )
+		{
+			int equal = parts[i].indexOf('=');
+			if( equal > 0 && parts[i].substring(0, equal).strip().equalsIgnoreCase(name) )
+			{
+				String value = parts[i].substring(equal + 1).strip();
+				if( value.length() > 1 && value.startsWith("\"") && value.endsWith("\"") ) value = value.substring(1, value.length() - 1);
+				return value;
+			}
+		}
+		return null;
+	}
+	
+	/**
+	 * Returns the value of a response header, whatever the case of its name (RFC 9110 sec. 5.1). Several fields
+	 * with that name, and the elements of a list value, are joined with {@code ", "} as they are sent.
+	 * @param headers the response headers
+	 * @param name the header name
+	 * @return the value, empty if the header is absent
+	 */
+	public static String header(Data headers, String name)
+	{
+		StringBuilder value = new StringBuilder();
+		for( Map.Entry<String, Data> h : headers.entrySet() )
+		{
+			if( !h.getKey().equalsIgnoreCase(name) ) continue;
+			if( h.getValue().isList() )
+			{
+				for( Data v : h.getValue() )
+					if( !v.isEmpty() ) value.append(value.length() > 0 ? ", " : "").append(v.asString());
+			}
+			else if( !h.getValue().isEmpty() )
+				value.append(value.length() > 0 ? ", " : "").append(h.getValue().asString());
+		}
+		return value.toString();
+	}
+	
+	/**
+	 * Removes a response header, whatever the case of its name (RFC 9110 sec. 5.1)
+	 * @param headers the response headers
+	 * @param name the header name
+	 */
+	public static void removeHeader(Data headers, String name)
+	{
+		List<String> keys = new ArrayList<>();
+		for( Map.Entry<String, Data> h : headers.entrySet() )
+			if( h.getKey().equalsIgnoreCase(name) ) keys.add(h.getKey());
+		for( String key : keys ) headers.remove(key);
+	}
+	
+	/**
+	 * Adds a request header name to the {@code Vary} list of a response (RFC 9110 sec. 12.5.5): a cache may then
+	 * reuse the response only for a request with the same value of that header. A name already listed is not
+	 * repeated, and {@code Vary: *} already covers every name.
+	 * @param headers the response headers
+	 * @param name the request header name the response depends on
+	 */
+	public static void vary(Data headers, String name)
+	{
+		String vary = header(headers, "Vary").strip();
+		for( String v : vary.split(",") )
+			if( v.strip().equals("*") || v.strip().equalsIgnoreCase(name) ) return;
+		removeHeader(headers, "Vary");
+		headers.put("Vary", vary.isEmpty() ? name : vary + ", " + name);
 	}
 	
 	/**
