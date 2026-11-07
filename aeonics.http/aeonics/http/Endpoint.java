@@ -1,12 +1,10 @@
 package aeonics.http;
 
-import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -727,60 +725,77 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 				return firstRelation("storage");
 			}
 
+			/**
+			 * Returns the storage entry of a URL, or null if the URL is outside the URL prefix of this endpoint
+			 * or the entry is outside the storage path. The URL is normalized first and the URL prefix ends at a
+			 * segment boundary. A URL ending with {@code /} designates its {@code index.html}, the bare prefix
+			 * designates the directory itself.
+			 * @param url the decoded URL
+			 * @return the storage entry, or null
+			 */
+			private String entry(String url)
+			{
+				String filter = Objects.requireNonNullElse(url(), "/");
+				url = rooted(url);
+				if( !url.startsWith(filter) ) return null;
+				String rest = url.substring(filter.length());
+				if( !filter.endsWith("/") && !rest.isEmpty() && !rest.startsWith("/") ) return null;
+				
+				if( rest.startsWith("/") ) rest = rest.substring(1);
+				if( url.endsWith("/") ) rest += "index.html";
+				String base = valueOf("path").asString();
+				String entry = base + "/" + rest;
+				
+				// the storage resolves a key with its own rules (it also reads a backslash as a separator and drops
+				// control characters): the resolved entry must still be inside the storage path
+				String root = Storage.normalize(base), resolved = Storage.normalize(entry);
+				if( !root.isEmpty() && !resolved.equals(root) && !resolved.startsWith(root + "/") ) return null;
+				return entry;
+			}
+			
+			/**
+			 * Returns the normalized URL, starting with {@code /}
+			 * @param url the decoded URL, may be null
+			 * @return the normalized URL
+			 */
+			private static String rooted(String url)
+			{
+				url = Objects.requireNonNullElse(url, "");
+				return HttpResponse.normalizePath(url.startsWith("/") ? url : "/" + url);
+			}
+			
 			@Override
 			public boolean matchesPath(String url)
 			{
-				String filter = Objects.requireNonNullElse(url(), "/");
-				if( filter != null && !url.startsWith(filter) ) return false;
+				String entry = entry(url);
+				if( entry == null ) return false;
 				
 				Storage.Type store = store();
 				if( store == null ) return false;
 				
-				if( url.isBlank() || url.endsWith("/") ) url += "index.html";
-
-				return store.containsEntry(valueOf("path").asString() + "/" + url.substring(filter.length()))
-					|| store.containsEntry(valueOf("path").asString() + "/" + url.substring(filter.length()) + ".html")
-					|| store.containsEntry(valueOf("path").asString() + "/" + url.substring(filter.length()) + "/index.html");
+				return store.containsEntry(entry)
+					|| store.containsEntry(entry + ".html")
+					|| store.containsEntry(entry + "/index.html");
 			}
 			
 			public Data process(Message request) throws Exception
 			{
-				String filter = Objects.requireNonNullElse(url(), "/");
 				Storage.Type store = store();
 				if( store == null ) throw new HttpException(404);
 				
-				String path = request.content().asString("path");
-				if( path.isBlank() || path.endsWith("/") ) path += "index.html";
-				path = valueOf("path").asString() + "/" + path.substring(filter.length());
+				String path = entry(request.content().asString("path"));
+				if( path == null ) throw new HttpException(404);
 				if( !store.containsEntry(path) )
 				{
 					if( store.containsEntry(path + ".html") ) path += ".html";
 					else if( store.containsPath(path) && store.containsEntry(path + "/index.html") )
 					{
-						// /foo/bar is a directory: redirect to /foo/bar/ preserving the query string
-						StringBuilder url = new StringBuilder(request.metadata().asBool("tls") ? "https://" : "http://")
-							.append(request.content().get("headers").asString("host"))
-							.append(request.content().asString("path"))
-							.append("/");
-
-						Data get = request.content().get("get");
-						if( get != null && get.isMap() && !get.isEmpty() )
-						{
-							char sep = '?';
-							for( Map.Entry<String, Data> p : get.entrySet() )
-							{
-								url.append(sep)
-									.append(URLEncoder.encode(p.getKey(), StandardCharsets.UTF_8).replace("+", "%20"))
-									.append('=')
-									.append(URLEncoder.encode(p.getValue().asString(), StandardCharsets.UTF_8).replace("+", "%20"));
-								sep = '&';
-							}
-						}
-
+						// /foo/bar is a directory: redirect to /foo/bar/ preserving the query string, relative to this host
 						return Data.map()
 							.put("isHttpResponse", true)
 							.put("code", 301)
-							.put("headers", Data.map().put("Location", url.toString()));
+							.put("headers", Data.map().put("Location",
+								HttpResponse.location(rooted(request.content().asString("path")) + "/", request.content().get("get"))));
 					}
 				}
 				

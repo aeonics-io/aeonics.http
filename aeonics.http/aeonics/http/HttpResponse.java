@@ -1,5 +1,6 @@
 package aeonics.http;
 
+import java.net.URLEncoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -130,6 +131,80 @@ public class HttpResponse extends Destination
 			.summary("Http Response")
 			.description("Formats and sends an HTTP response to the origin network connection.")
 			;
+	}
+	
+	/**
+	 * Removes the dot-segments of a decoded path (RFC 3986 sec. 5.2.4): a path that starts with {@code /}
+	 * comes out without any {@code .} or {@code ..} segment and a {@code ..} never goes above the root.
+	 * A path that does not start with {@code /} (an asterisk) is returned unchanged.
+	 * @param path the decoded path
+	 * @return the path without {@code .} and {@code ..} segments when it starts with {@code /}
+	 */
+	public static String normalizePath(String path)
+	{
+		if( !path.startsWith("/") || path.indexOf('.') < 0 ) return path;
+		
+		StringBuilder out = new StringBuilder();
+		boolean dot = false;
+		for( String segment : path.substring(1).split("/", -1) )
+		{
+			dot = segment.equals(".") || segment.equals("..");
+			if( segment.equals("..") ) out.setLength(Math.max(0, out.lastIndexOf("/")));
+			else if( !dot ) out.append('/').append(segment);
+		}
+		
+		// a final dot-segment leaves a trailing slash: /a/b/.. is /a/
+		if( dot || out.length() == 0 ) out.append('/');
+		return out.toString();
+	}
+	
+	/**
+	 * Builds the target of a redirect to this host (RFC 9110 sec. 10.2.2) from a decoded path and query.
+	 * The path is normalized, its leading slashes are collapsed into one so that it is never a network-path
+	 * reference to another host, and every character outside the RFC 3986 path characters is percent-encoded
+	 * as UTF-8. The escapes the HTTP parser keeps in a decoded path ({@code %2F}, {@code %25}) stay as they are.
+	 * The query parameters are percent-encoded.
+	 * @param path the decoded path, a {@code /} is added in front when it does not start with one
+	 * @param get the query parameters, may be null
+	 * @return the path and query, encoded
+	 */
+	public static String location(String path, Data get)
+	{
+		path = normalizePath(path.startsWith("/") ? path : "/" + path);
+		while( path.startsWith("//") ) path = path.substring(1);
+		
+		StringBuilder url = new StringBuilder();
+		for( int i = 0; i < path.length(); i++ )
+		{
+			char c = path.charAt(i);
+			if( (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || "/-._~!$&'()*+,;=:@".indexOf(c) >= 0 )
+				url.append(c);
+			else if( c == '%' && i + 2 < path.length() && Character.digit(path.charAt(i+1), 16) >= 0 && Character.digit(path.charAt(i+2), 16) >= 0 )
+				url.append(path, i, i + 3);
+			else
+			{
+				int end = Character.isHighSurrogate(c) && i + 1 < path.length() && Character.isLowSurrogate(path.charAt(i+1)) ? i + 2 : i + 1;
+				for( byte b : path.substring(i, end).getBytes(StandardCharsets.UTF_8) )
+					url.append('%').append(Character.toUpperCase(Character.forDigit((b >> 4) & 0xF, 16))).append(Character.toUpperCase(Character.forDigit(b & 0xF, 16)));
+				i = end - 1;
+				continue;
+			}
+			if( c == '%' ) i += 2;
+		}
+		
+		if( get != null && get.isMap() && !get.isEmpty() )
+		{
+			char sep = '?';
+			for( Map.Entry<String, Data> p : get.entrySet() )
+			{
+				url.append(sep)
+					.append(URLEncoder.encode(p.getKey(), StandardCharsets.UTF_8).replace("+", "%20"))
+					.append('=')
+					.append(URLEncoder.encode(p.getValue().asString(), StandardCharsets.UTF_8).replace("+", "%20"));
+				sep = '&';
+			}
+		}
+		return url.toString();
 	}
 	
 	/**
