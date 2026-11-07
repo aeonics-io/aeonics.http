@@ -92,6 +92,7 @@ public class Http1 implements HttpProtocol
 		Mode mode = Mode.MODE_1_START;
 		Data request = null;
 		String lastName = null;
+		String authority = null; // the authority of an absolute-form request-target, it replaces Host
 		ByteArrayOutputStream partial = new ByteArrayOutputStream();
 		
 		byte[] remaining = null;
@@ -107,7 +108,7 @@ public class Http1 implements HttpProtocol
 			uriSize = headerSize = bodySize = 0;
 			isCR = isEncoded = expectContinue = false;
 			contentLength = -1;
-			lastName = null;
+			lastName = authority = null;
 			request = Data.map()
 				.put("method", "")
 				.put("path", "")
@@ -242,11 +243,11 @@ public class Http1 implements HttpProtocol
 	{
 		byte b = 0;
 		
-		// eat leading \r\n
+		// RFC 9112 sec. 2.2: empty lines before the request-line are ignored, a leading space is not
 		for( ; state.i < state.length; state.i++, state.uriSize++ )
 		{
 			b = data[state.i];
-			if( b == '\r' || b == '\n' || b == ' ' )
+			if( b == '\r' || b == '\n' )
 			{
 				if( state.uriSize > MAX_URI_SIZE )
 					throw new HttpParseException("First line too long", 414);
@@ -286,6 +287,8 @@ public class Http1 implements HttpProtocol
 					state.request.put("method", new String(data, state.mark, state.i - state.mark, StandardCharsets.US_ASCII));
 				}
 				
+				// the separator is consumed outside the loop increment: count it toward the request-line size
+				state.uriSize++;
 				state.mark = ++state.i;
 				state.mode = Mode.MODE_3_URI;
 				return;
@@ -305,7 +308,7 @@ public class Http1 implements HttpProtocol
 				throw new HttpParseException("First line too long", 414);
 			
 			b = data[state.i];
-			if( b == '?' || b == ' ' || b == '#' )
+			if( b == '?' || b == ' ' )
 			{
 				String path;
 				if( state.partial.size() > 0 )
@@ -320,32 +323,27 @@ public class Http1 implements HttpProtocol
 					path = new String(data, state.mark, state.i - state.mark, StandardCharsets.US_ASCII);
 				}
 				
-				if( state.isEncoded )
-				{
-					path = decodePath(path);
-					state.isEncoded = false;
-				}
+				// RFC 9112 sec. 3.2.4: the asterisk-form is a single asterisk, without a query
+				if( b == '?' && path.equals("*") )
+					throw new HttpParseException("Query on asterisk-form");
+				state.request.put("path", parseTarget(path, state));
 				
-				if( path.charAt(0) != '/' )
-				{
-					// rfc7230#section-5.3.2
-					if( path.startsWith("http://") ) path = path.substring(Math.max(7, path.indexOf('/', 7)));
-					else if( path.startsWith("https://") ) path = path.substring(Math.max(8, path.indexOf('/', 8)));
-				}
-				state.request.put("path", removeDotSegments(path));
-				
+				// the separator is consumed outside the loop increment: count it toward the request-line size
+				state.uriSize++;
 				state.mark = ++state.i;
-				state.mode = (b == '?' || b == '#' ? Mode.MODE_4_QUERYSTRING_NAME : Mode.MODE_5_VERSION);
+				state.mode = (b == '?' ? Mode.MODE_4_QUERYSTRING_NAME : Mode.MODE_5_VERSION);
 				return;
 			}
 			else if( b == '\r' || b == '\n' )
 				throw new HttpParseException("Unexpected EOL in URI");
 			else if( b < 0 ) // rfc3986#section-2: a URI is ASCII
 				throw new HttpParseException("Non-ASCII character in URI");
+			else if( b < 0x20 || b == 0x7F ) // rfc3986#section-2: control characters are not URI characters
+				throw new HttpParseException("Control character in URI");
+			else if( b == '#' ) // RFC 9112 sec. 3.2: a fragment is never part of a request-target
+				throw new HttpParseException("Fragment in URI");
 			else if( b == '\\' ) // a backslash is a separator for some path consumers: it could hide a dot-segment
 				throw new HttpParseException("Backslash in URI");
-			else if( b == '%' )
-				state.isEncoded = true;
 		}
 		state.partial.write(data, state.mark, state.length - state.mark);
 		throw new Incomplete();
@@ -382,7 +380,7 @@ public class Http1 implements HttpProtocol
 				
 				if( state.isEncoded )
 				{
-					state.lastName = java.net.URLDecoder.decode(state.lastName, StandardCharsets.UTF_8);
+					state.lastName = decodeQuery(state.lastName);
 					state.isEncoded = false;
 				}
 				
@@ -401,7 +399,7 @@ public class Http1 implements HttpProtocol
 					}
 					else
 					{
-						if( state.i == state.mark && b == '&' ) continue; // empty name and value in case of &&
+						if( state.i == state.mark && b == '&' ) { state.mark = state.i+1; continue; } // empty name and value in case of &&
 						else if( state.i > state.mark )
 							state.lastName = new String(data, state.mark, state.i - state.mark, StandardCharsets.US_ASCII);
 						else
@@ -412,7 +410,7 @@ public class Http1 implements HttpProtocol
 					{
 						if( state.isEncoded )
 						{
-							state.lastName = java.net.URLDecoder.decode(state.lastName, StandardCharsets.UTF_8);
+							state.lastName = decodeQuery(state.lastName);
 							state.isEncoded = false;
 						}
 						
@@ -439,7 +437,7 @@ public class Http1 implements HttpProtocol
 					
 					if( state.isEncoded )
 					{
-						value = java.net.URLDecoder.decode(value, StandardCharsets.UTF_8);
+						value = decodeQuery(value);
 						state.isEncoded = false;
 					}
 					
@@ -452,6 +450,8 @@ public class Http1 implements HttpProtocol
 				
 				if( b == ' ' )
 				{
+					// the separator is consumed outside the loop increment: count it toward the request-line size
+					state.uriSize++;
 					state.mark = ++state.i;
 					state.mode = Mode.MODE_5_VERSION;
 					return;
@@ -461,6 +461,10 @@ public class Http1 implements HttpProtocol
 				throw new HttpParseException("Unexpected EOL in Query String " + state.mode);
 			else if( b < 0 ) // rfc3986#section-2: a URI is ASCII
 				throw new HttpParseException("Non-ASCII character in Query String");
+			else if( b < 0x20 || b == 0x7F ) // rfc3986#section-2: control characters are not URI characters
+				throw new HttpParseException("Control character in Query String");
+			else if( b == '#' ) // RFC 9112 sec. 3.2: a fragment is never part of a request-target
+				throw new HttpParseException("Fragment in Query String");
 			else if( b == '%' || b == '+')
 				state.isEncoded = true;
 		}
@@ -488,12 +492,17 @@ public class Http1 implements HttpProtocol
 		int minor = version.charAt(7) - '0';
 		if( major < 0 || major > 9 || version.charAt(6) != '.' || minor < 0 || minor > 9 )
 			throw new HttpParseException("Invalid version");
+		// this parser speaks HTTP/1.x only, another major version is not a request it can read
+		if( major != 1 )
+			throw new HttpParseException("Unsupported version");
 		
 		state.request.put("version", major + (minor / 10.0));
 		
 		if( version.charAt(8) != '\r' || version.charAt(9) != '\n' )
 			throw new HttpParseException("Missing required EOL");
 		
+		// the version and its CRLF are part of the request-line size
+		state.uriSize += 10;
 		state.i = state.mark += offset;
 		state.mode = Mode.MODE_6_HEADER_NAME;
 	}
@@ -545,6 +554,9 @@ public class Http1 implements HttpProtocol
 					state.headerSize++;
 					if( state.headerSize > MAX_HEADER_SIZE )
 						throw new HttpParseException("Headers too long", 431);
+					// RFC 9112 sec. 3.2.2: the authority of an absolute-form target replaces Host, which must still be sent
+					if( state.authority != null && state.request.get("headers").containsKey("host") )
+						state.request.get("headers").put("host", state.authority);
 					state.isCR = false;
 					state.lastName = null;
 					state.mark = ++state.i;
@@ -910,6 +922,59 @@ public class Http1 implements HttpProtocol
 	}
 	
 	/**
+	 * Checks and normalises the request-target (RFC 9112 sec. 3.2): the origin-form is kept, the absolute-form
+	 * for http and https is split into its authority and path before any decoding (RFC 3986 sec. 3), its authority
+	 * replaces Host, and the asterisk-form is for OPTIONS only. Any other form is refused.
+	 * @param target the raw request-target, without its query
+	 * @param state the current parsing state
+	 * @return the decoded path without dot-segments, or {@code *}
+	 * @throws HttpParseException if the request-target is not one of the accepted forms or does not decode
+	 */
+	private static String parseTarget(String target, State state) throws HttpParseException
+	{
+		if( target.equals("*") )
+		{
+			if( !state.request.asString("method").equals("OPTIONS") )
+				throw new HttpParseException("Asterisk-form without OPTIONS");
+			return target;
+		}
+		
+		if( target.charAt(0) != '/' )
+		{
+			// the scheme is case-insensitive (RFC 3986 sec. 3.1)
+			int start = target.regionMatches(true, 0, "http://", 0, 7) ? 7 : target.regionMatches(true, 0, "https://", 0, 8) ? 8 : -1;
+			if( start < 0 )
+				throw new HttpParseException("Invalid request-target");
+			int end = target.indexOf('/', start);
+			if( end < 0 ) end = target.length();
+			
+			// RFC 9110 sec. 4.2.1 and 4.2.4: an http URI has a host and no userinfo
+			state.authority = target.substring(start, end);
+			if( state.authority.isEmpty() || state.authority.indexOf('@') >= 0 )
+				throw new HttpParseException("Invalid authority");
+			
+			// RFC 9112 sec. 3.2.1: an empty path is /
+			target = end < target.length() ? target.substring(end) : "/";
+		}
+		
+		if( target.indexOf('%') >= 0 )
+			target = decodePath(target);
+		return removeDotSegments(target);
+	}
+	
+	/**
+	 * Decodes a query name or value as application/x-www-form-urlencoded in UTF-8
+	 * @param value the raw name or value
+	 * @return the decoded name or value
+	 * @throws HttpParseException if an escape is malformed
+	 */
+	private static String decodeQuery(String value) throws HttpParseException
+	{
+		try { return java.net.URLDecoder.decode(value, StandardCharsets.UTF_8); }
+		catch(IllegalArgumentException e) { throw new HttpParseException("Malformed escape in Query String"); }
+	}
+	
+	/**
 	 * Percent-decodes the path as UTF-8 (RFC 3986 sec. 2.1). A {@code +} is a literal plus. An encoded slash
 	 * and an encoded percent stay encoded, as {@code %2F} and {@code %25}: they are the only escapes left in
 	 * the decoded path, so a {@code %2F} never splits a segment and cannot be confused with a decoded
@@ -969,7 +1034,7 @@ public class Http1 implements HttpProtocol
 	/**
 	 * Removes the dot-segments of a decoded path (RFC 3986 sec. 5.2.4): a path that starts with {@code /}
 	 * comes out without any {@code .} or {@code ..} segment and a {@code ..} never goes above the root.
-	 * A path that does not start with {@code /} (an asterisk or a relative target) is returned unchanged.
+	 * A path that does not start with {@code /} (an asterisk) is returned unchanged.
 	 * @param path the decoded path
 	 * @return the path without {@code .} and {@code ..} segments when it starts with {@code /}
 	 */
