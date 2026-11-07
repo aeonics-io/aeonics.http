@@ -158,14 +158,14 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 		 * 
 		 * <p>The generated response can be any of the following:</p>
 		 * <ul>
-		 * <li>null: a 204 response is sent</li>
+		 * <li>null or an empty value: a 204 response is sent</li>
 		 * <li>an exception: it is the same as if you throw it</li>
-		 * <li>a scalar data type: it is sent as-is with an <code>'application/octet-stream'</code> mime type and a code 200</li>
-		 * <li>a list or map data type: it is converted to its JSON representation and sent with an <code>'application/json'</code> mime type and a code 200</li>
+		 * <li>a non-empty scalar data type: it is sent as-is with an <code>'application/octet-stream'</code> mime type and a code 200</li>
+		 * <li>a list or map data type: it is converted to its JSON representation and sent with an <code>'application/json'</code> mime type and a code 200, also when it is empty</li>
 		 * <li>a special response data map containing:
 		 * 		<ul>
 		 * 		<li>isHttpResponse [required]: true [required]</li>
-		 * 		<li>code: the http status code to send. Default 200.</li>
+		 * 		<li>code: the http status code to send. Default 200, or 204 when the body is null or an empty value (an empty map or list is content).</li>
 		 * 		<li>status: the http status text. If not specified, it will be derived from the response code.</li>
 		 * 		<li>mime: the mime type to send. Default 'application/octet-stream'.</li>
 		 * 		<li>body: the content to send (if a data map or list, then its JSON representation is used). Default to "".</li>
@@ -471,14 +471,14 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			 * 
 			 * <p>The generated response can be any of the following:</p>
 			 * <ul>
-			 * <li>null: a 204 response is sent</li>
+			 * <li>null or an empty value: a 204 response is sent</li>
 			 * <li>an exception: it is the same as if you throw it</li>
-			 * <li>a scalar data type: it is sent as-is with an <code>'application/octet-stream'</code> mime type and a code 200</li>
-			 * <li>a list or map data type: it is converted to its JSON representation and sent with an <code>'application/json'</code> mime type and a code 200</li>
+			 * <li>a non-empty scalar data type: it is sent as-is with an <code>'application/octet-stream'</code> mime type and a code 200</li>
+			 * <li>a list or map data type: it is converted to its JSON representation and sent with an <code>'application/json'</code> mime type and a code 200, also when it is empty</li>
 			 * <li>a special response data map containing:
 			 * 		<ul>
 			 * 		<li>isHttpResponse [required]: true [required]</li>
-			 * 		<li>code: the http status code to send. Default 200.</li>
+			 * 		<li>code: the http status code to send. Default 200, or 204 when the body is null or an empty value (an empty map or list is content).</li>
 			 * 		<li>status: the http status text. If not specified, it will be derived from the response code.</li>
 			 * 		<li>mime: the mime type to send. Default 'application/octet-stream'.</li>
 			 * 		<li>body: the content to send (if a data map or list, then its JSON representation is used). Default to "".</li>

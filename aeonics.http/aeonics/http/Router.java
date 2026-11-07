@@ -2,6 +2,8 @@ package aeonics.http;
 
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.function.Supplier;
@@ -72,24 +74,11 @@ public class Router extends Action
 			}
 			catch(Exception t)
 			{
-				if( !(t instanceof HttpException) )
-					Manager.of(Logger.class).info(Endpoint.class, t);
 				response = handleError(t, message);
 			}
 
-			try
-			{
-				response = dataResponse(response);
-				Data overwrite = responseFilters(message, response);
-				if( overwrite != null ) return finalizeResponse(message, overwrite, start);
-				else return finalizeResponse(message, response, start);
-			}
-			catch(Exception t)
-			{
-				if( !(t instanceof HttpException) )
-					Manager.of(Logger.class).info(Endpoint.class, t);
-				return finalizeResponse(message, handleError(t, message), start);
-			}
+			// every response, short-circuited, error or normal, goes through the response filters
+			return finalizeResponse(message, responseFilters(message, dataResponse(response)), start);
 		}
 		
 		private Message finalizeResponse(Message request, Data response, long start)
@@ -116,10 +105,10 @@ public class Router extends Action
 		
 		private Data dataResponse(Data data)
 		{
-			if( data == null ) data = Data.map();
-			if( !data.isMap() || !data.asBool("isHttpResponse") ) data = Data.map().put("body", data).put("mime", "application/json");
+			if( data == null ) data = Data.empty();
+			if( !data.isMap() || !data.asBool("isHttpResponse") ) data = Data.map().put("isHttpResponse", true).put("body", data).put("mime", "application/json");
 			
-			if( !data.isNumber("code") ) data.put("code", !data.isMap("body") && !data.isList("body") && data.isEmpty("body") ? 204 : 200);
+			if( !data.isNumber("code") ) data.put("code", HttpResponse.status(data));
 			if( !data.isMap("headers") ) data.put("headers", Data.map());
 			if( !data.get("headers").isEmpty("Content-Type") && data.isEmpty("mime") ) data.put("mime", data.get("headers").get("Content-Type"));
 			if( data.isEmpty("mime") ) data.put("mime", data.isMap("body") || data.isList("body") ? "application/json" : "application/octet-stream");
@@ -129,28 +118,34 @@ public class Router extends Action
 			return data;
 		}
 		
-		private Data requestFilters(Message request) throws Exception
+		/**
+		 * Returns the filters of this router: every registered filter when all filters apply, otherwise the
+		 * linked filters in list order. A link to a deleted filter is a leftover: it is skipped.
+		 * @return the filters
+		 */
+		private List<Filter.Type> filters()
 		{
+			List<Filter.Type> filters = new ArrayList<>();
 			if( valueOf("allfilters").asBool() )
 			{
-				for( Filter.Type f : Registry.of(Filter.class) )
-				{
-					try( AutoCloseable a = Manager.of(Monitor.class).ns(f) )
-					{
-						Data response = f.filter(request);
-						if( response != null ) return response;
-					}
-				}
+				for( Filter.Type f : Registry.of(Filter.class) ) filters.add(f);
 			}
 			else
 			{
 				for( Tuple<Entity, Data> r : relations("filters") )
+					if( r.a != null ) filters.add((Filter.Type) r.a);
+			}
+			return filters;
+		}
+		
+		private Data requestFilters(Message request) throws Exception
+		{
+			for( Filter.Type f : filters() )
+			{
+				try( AutoCloseable a = monitor(f) )
 				{
-					try( AutoCloseable a = Manager.of(Monitor.class).ns(r.a) )
-					{
-						Data response = ((Filter.Type)r.a).filter(request);
-						if( response != null ) return response;
-					}
+					Data response = f.filter(request);
+					if( response != null ) return response;
 				}
 			}
 			return null;
@@ -168,7 +163,7 @@ public class Router extends Action
 					if( !e.matchesMethod(method) ) continue;
 					if( !e.matchesPath(path) ) continue;
 	
-					try( AutoCloseable ns = Manager.of(Monitor.class).ns(e) )
+					try( AutoCloseable ns = monitor(e) )
 					{
 						return Objects.requireNonNullElse(e.process(request), Data.empty());
 					}
@@ -184,7 +179,7 @@ public class Router extends Action
 					if( !e.matchesMethod(method) ) continue;
 					if( !e.matchesPath(path) ) continue;
 	
-					try( AutoCloseable ns = Manager.of(Monitor.class).ns(e) )
+					try( AutoCloseable ns = monitor(e) )
 					{
 						return Objects.requireNonNullElse(e.process(request), Data.empty());
 					}
@@ -194,34 +189,53 @@ public class Router extends Action
 			return null;
 		}
 		
-		private Data responseFilters(Message request, Data response) throws Exception
+		/**
+		 * Runs the response filters once each, in list order (or registry order when all filters apply).
+		 * A filter that returns null continues the chain with the response it may have altered. A filter that
+		 * returns a response stops the chain: that response is sent. A filter that throws replaces the response
+		 * with the error, which goes through the remaining filters.
+		 * @param request the request
+		 * @param response the response
+		 * @return the response to send
+		 */
+		private Data responseFilters(Message request, Data response)
 		{
-			if( valueOf("allfilters").asBool() )
+			for( Filter.Type f : filters() )
 			{
-				for( Filter.Type f : Registry.of(Filter.class) )
+				try( AutoCloseable a = monitor(f) )
 				{
-					try( AutoCloseable a = Manager.of(Monitor.class).ns(f) )
-					{
-						Data override = f.filter(request, response);
-						if( override != null ) return override;
-					}
+					Data override = f.filter(request, response);
+					if( override != null ) return dataResponse(override);
+				}
+				catch(Exception t)
+				{
+					response = dataResponse(handleError(t, request));
 				}
 			}
-			else
-			{
-				for( Tuple<Entity, Data> r : relations("filters") )
-				{
-					try( AutoCloseable a = Manager.of(Monitor.class).ns(r.a) )
-					{
-						Data override = ((Filter.Type)r.a).filter(request, response);
-						if( override != null ) return override;
-					}
-				}
-			}
-			
-			return null;
+			return response;
 		}
 		
+		/**
+		 * Starts the monitoring of an entity. The metrics are optional: without a Monitor manager the request is
+		 * still served.
+		 * @param entity the filter or endpoint
+		 * @return the monitoring scope to close
+		 */
+		private static AutoCloseable monitor(Entity entity)
+		{
+			Monitor monitor = Manager.of(Monitor.class);
+			return monitor == null ? NO_MONITOR : monitor.ns(entity);
+		}
+		
+		private static final AutoCloseable NO_MONITOR = () -> {};
+		
+		/**
+		 * Builds the error response. An HTTP exception is sent with its code and data. Any other exception is a
+		 * 500 with a generic message: the details are logged, no internal message reaches the client.
+		 * @param error the error
+		 * @param request the request
+		 * @return the error response
+		 */
 		private Data handleError(Exception error, Message request)
 		{
 			Data data = Data.map().put("isHttpResponse", true);
@@ -233,8 +247,9 @@ public class Router extends Action
 			}
 			else
 			{
+				Manager.of(Logger.class).info(Endpoint.class, error);
 				data.put("code", 500)
-					.put("body", error.getMessage())
+					.put("body", HttpResponse.reason(500))
 					.put("mime", "text/plain");
 			}
 			
