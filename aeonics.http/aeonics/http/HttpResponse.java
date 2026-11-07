@@ -134,6 +134,24 @@ public class HttpResponse extends Destination
 	}
 	
 	/**
+	 * Returns the status code sent for an endpoint response: the code the response map sets, otherwise 204 when
+	 * there is no content (null, an empty or null value, or a response map with such a body), otherwise 200.
+	 * An empty map or list is content: its JSON representation is sent.
+	 * @param response the endpoint response, a value or a response map with {@code isHttpResponse}
+	 * @return the code set in the response map, or the default code
+	 */
+	public static int status(Data response)
+	{
+		if( response == null ) return 204;
+		if( response.isMap() && response.asBool("isHttpResponse") )
+		{
+			if( response.isNumber("code") ) return response.asInt("code");
+			response = response.get("body");
+		}
+		return !response.isMap() && !response.isList() && response.isEmpty() ? 204 : 200;
+	}
+	
+	/**
 	 * Removes the dot-segments of a decoded path (RFC 3986 sec. 5.2.4): a path that starts with {@code /}
 	 * comes out without any {@code .} or {@code ..} segment and a {@code ..} never goes above the root.
 	 * A path that does not start with {@code /} (an asterisk) is returned unchanged.
