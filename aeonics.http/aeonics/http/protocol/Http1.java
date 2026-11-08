@@ -18,6 +18,7 @@ import aeonics.manager.Logger;
 import aeonics.manager.Manager;
 import aeonics.manager.Network;
 import aeonics.util.Callback;
+import aeonics.util.Functions.BiConsumer;
 import aeonics.util.Json;
 import aeonics.util.StringUtils;
 
@@ -39,12 +40,15 @@ public class Http1 implements HttpProtocol
 		
 		this.connection.onReady().then((_null, c) ->
 		{
-			while( c.hasNext() )
+			// a closed connection is not read any more, even if data was already queued
+			while( c.active() && c.hasNext() )
 			{
-		         if (!busy.compareAndSet(false, true)) return;
-		         
-		         try
-		         {
+				if( !busy.compareAndSet(false, true) ) return;
+				
+				// whether a complete request is being processed, as opposed to being parsed
+				boolean processing = false;
+				try
+				{
 					for( byte[] data = c.next(); data != null; data = c.next() )
 					{
 						do
@@ -53,7 +57,15 @@ public class Http1 implements HttpProtocol
 							if( m != null )
 							{
 								m.connection(connection());
-								onRequest().trigger(m);
+								processing = true;
+								// the handlers are called here rather than through the callback trigger, which contains their
+								// failures: a failure must reach this loop to answer the request and close the connection
+								for( BiConsumer<Message, HttpProtocol> handler : onRequest() )
+								{
+									handler.accept(m, this);
+									if( handler instanceof Callback.Once ) onRequest().remove(handler);
+								}
+								processing = false;
 							}
 							else if( parseState.expectContinue )
 							{
@@ -68,23 +80,38 @@ public class Http1 implements HttpProtocol
 							}
 							data = parseState.remaining;
 						} while( data != null && data.length > 0 );
-					} 
-		         } 
-		         catch(HttpParseException e)
-		         {
-		        	 Manager.of(Logger.class).fine(HttpServer.class, "Http request parsing error: {}", e.getMessage());
-		        	 if( e.status() > 0 )
-		        	 {
-		        		 try { c.write("HTTP/1.1 " + e.status() + " " + HttpResponse.reason(e.status()) + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); }
-		        		 catch(Exception x) { /* ignore */ }
-		        	 }
-		        	 try { c.close(); } catch(Exception x) { /* ignore */ }
-		         }
-		         finally
-		         { 
-		             busy.set(false);
-		         }
-		     }
+					}
+				}
+				catch(HttpParseException e)
+				{
+					Manager.of(Logger.class).fine(HttpServer.class, "Http request parsing error: {}", e.getMessage());
+					if( e.status() > 0 )
+					{
+						try { c.write("HTTP/1.1 " + e.status() + " " + HttpResponse.reason(e.status()) + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); }
+						catch(Exception x) { /* ignore */ }
+					}
+					try { c.close(); } catch(Exception x) { /* ignore */ }
+					return;
+				}
+				catch(Throwable t)
+				{
+					// an unexpected failure leaves the connection in an unknown state: it is closed. A failure while a
+					// complete request was processed is answered first; inside the parser, where the request stands is unknown
+					Manager.of(Logger.class).warning(HttpServer.class, t);
+					if( processing )
+					{
+						try { c.write("HTTP/1.1 500 " + HttpResponse.reason(500) + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); }
+						catch(Exception x) { /* ignore */ }
+					}
+					parseState.reset();
+					try { c.close(); } catch(Exception x) { /* ignore */ }
+					return;
+				}
+				finally
+				{
+					busy.set(false);
+				}
+			}
 		});
 	}
 	
