@@ -1101,7 +1101,7 @@ public class Http1 implements HttpProtocol
 	 * @param path the raw ASCII path
 	 * @return the decoded path
 	 * @throws HttpParseException if an escape is malformed, if the bytes are not valid UTF-8, or if the path
-	 * decodes to a backslash or a control character
+	 * decodes to a backslash, a control character or a format character
 	 */
 	private static String decodePath(String path) throws HttpParseException
 	{
@@ -1131,9 +1131,14 @@ public class Http1 implements HttpProtocol
 		}
 		
 		String decoded = decode(out.toByteArray(), 0, out.size(), StandardCharsets.UTF_8, "URI");
-		for( int i = 0; i < decoded.length(); i++ )
-			if( Character.isISOControl(decoded.charAt(i)) )
-				throw new HttpParseException("Control character in URI");
+		// a control character, or an invisible format character (bidirectional override, zero-width character)
+		// that makes a path display differently from what it is, is refused
+		for( int i = 0; i < decoded.length(); i = decoded.offsetByCodePoints(i, 1) )
+		{
+			int c = decoded.codePointAt(i);
+			if( Character.isISOControl(c) || Character.getType(c) == Character.FORMAT )
+				throw new HttpParseException("Control or format character in URI");
+		}
 		return decoded;
 	}
 	
