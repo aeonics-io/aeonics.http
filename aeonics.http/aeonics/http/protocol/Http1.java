@@ -558,6 +558,9 @@ public class Http1 implements HttpProtocol
 					// RFC 9112 sec. 3.2.2: the authority of an absolute-form target replaces Host, which must still be sent
 					if( state.authority != null && state.request.get("headers").containsKey("host") )
 						state.request.get("headers").put("host", state.authority);
+					// a Host that is not a valid host is not compliant: it would reach routing, redirects and origins
+					if( state.request.get("headers").containsKey("host") && !HttpResponse.isHost(state.request.get("headers").asString("host")) )
+						throw new HttpParseException("Invalid Host");
 					state.isCR = false;
 					state.lastName = null;
 					state.mark = ++state.i;
