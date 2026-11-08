@@ -752,7 +752,9 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			 */
 			private String entry(String url)
 			{
+				// the prefix is the same with or without its trailing slash: '/static/' is '/static', the root stays '/'
 				String filter = Objects.requireNonNullElse(url(), "/");
+				while( filter.length() > 1 && filter.endsWith("/") ) filter = filter.substring(0, filter.length() - 1);
 				url = rooted(url);
 				if( !url.startsWith(filter) ) return null;
 				String rest = url.substring(filter.length());
