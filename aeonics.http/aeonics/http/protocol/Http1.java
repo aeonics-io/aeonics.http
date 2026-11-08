@@ -767,10 +767,10 @@ public class Http1 implements HttpProtocol
 	
 	/**
 	 * Decodes a multipart/form-data body (RFC 7578 over RFC 2046 sec. 5.1). The boundary is the {@code boundary}
-	 * parameter of the Content-Type, 1 to 70 characters. Every delimiter is a CRLF followed by {@code --} and the
-	 * boundary, except the first one which may open the body. The preamble and the epilogue are ignored, the body
-	 * must be closed by the close delimiter, every part has a name. A file part is kept as raw bytes, a text part is
-	 * decoded with its charset, UTF-8 when none is given.
+	 * parameter of the Content-Type, 1 to 70 RFC 2046 bchars not ending with a space. Every delimiter is a CRLF
+	 * followed by {@code --} and the boundary, except the first one which may open the body. The preamble and the
+	 * epilogue are ignored, the body must be closed by the close delimiter, every part has a name. A file part is
+	 * kept as raw bytes, a text part is decoded with its charset, UTF-8 when none is given.
 	 * @param data the body
 	 * @param request the request to fill
 	 * @param contentType the Content-Type of the request
@@ -779,8 +779,15 @@ public class Http1 implements HttpProtocol
 	private static void decodeMultipartBody(byte[] data, Data request, String contentType) throws HttpParseException
 	{
 		String boundary = parameter(contentType, "boundary");
-		if( boundary == null || boundary.isEmpty() || boundary.length() > 70 )
+		if( boundary == null || boundary.isEmpty() || boundary.length() > 70 || boundary.endsWith(" ") )
 			throw new HttpParseException("Invalid multipart boundary");
+		// RFC 2046 sec. 5.1.1: bchars are letters, digits, '()+_,-./:=? and a space that does not end the boundary
+		for( int i = 0; i < boundary.length(); i++ )
+		{
+			char c = boundary.charAt(i);
+			if( !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') && "'()+_,-./:=? ".indexOf(c) < 0 )
+				throw new HttpParseException("Invalid multipart boundary");
+		}
 		
 		byte[] delimiter = ("\r\n--" + boundary).getBytes(StandardCharsets.ISO_8859_1);
 		
