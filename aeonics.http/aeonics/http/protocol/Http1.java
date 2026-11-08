@@ -502,8 +502,10 @@ public class Http1 implements HttpProtocol
 		if( version.charAt(8) != '\r' || version.charAt(9) != '\n' )
 			throw new HttpParseException("Missing required EOL");
 		
-		// the version and its CRLF are part of the request-line size
+		// the version and its CRLF are part of the request-line size, and of its limit
 		state.uriSize += 10;
+		if( state.uriSize > MAX_URI_SIZE )
+			throw new HttpParseException("First line too long", 414);
 		state.i = state.mark += offset;
 		state.mode = Mode.MODE_6_HEADER_NAME;
 	}
