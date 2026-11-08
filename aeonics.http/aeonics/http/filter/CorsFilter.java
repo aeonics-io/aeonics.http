@@ -40,6 +40,11 @@ public class CorsFilter extends Filter
 					else headers.put("Access-Control-Allow-Methods", acam);
 				}
 				
+				// Access-Control-Max-Age: how long the browser may reuse this preflight answer
+				long maxAge = valueOf("maxage").asLong();
+				if( maxAge > 0 )
+					headers.put("Access-Control-Max-Age", String.valueOf(maxAge));
+				
 				// Access-Control-Allow-Headers
 				String acah = valueOf("headers").asString();
 				if( !acah.isBlank() )
@@ -55,15 +60,21 @@ public class CorsFilter extends Filter
 		}
 		
 		/**
-		 * Checks the request Origin against the configured origins: {@code *} allows every origin, otherwise the
-		 * Origin must be one of the comma-separated origins (compared case-insensitively)
+		 * Checks the request Origin against the configured origins: {@code *} allows every origin except the opaque
+		 * origin {@code null}, otherwise the Origin must be one of the comma-separated origins (compared
+		 * case-insensitively). The opaque origin is shared by every sandboxed or local document: it is allowed only
+		 * when {@code null} is listed explicitly.
 		 * @param origin the request Origin
 		 * @return true if the origin is allowed
 		 */
 		private boolean allowed(String origin)
 		{
+			origin = origin.strip();
 			for( String o : valueOf("origin").asString().split(",") )
-				if( o.strip().equals("*") || o.strip().equalsIgnoreCase(origin.strip()) ) return true;
+			{
+				if( o.strip().equalsIgnoreCase(origin) ) return true;
+				if( o.strip().equals("*") && !origin.equalsIgnoreCase("null") ) return true;
+			}
 			return false;
 		}
 	}
@@ -94,10 +105,18 @@ public class CorsFilter extends Filter
 				)
 			.add(new Parameter("origin")
 				.summary("Access-Control-Allow-Origin")
-				.description("The origins allowed to share the response, as a comma-separated list, or '*' for every origin. An allowed request Origin is echoed in the Access-Control-Allow-Origin response header; a request from another origin gets no CORS header.")
+				.description("The origins allowed to share the response, as a comma-separated list, or '*' for every origin. An allowed request Origin is echoed in the Access-Control-Allow-Origin response header; a request from another origin gets no CORS header. The opaque origin 'null' (sandboxed iframes, local files) is allowed only when listed explicitly.")
 				.format(Parameter.Format.TEXT)
 				.optional(true)
 				.defaultValue("*")
+				)
+			.add(new Parameter("maxage")
+				.summary("Access-Control-Max-Age")
+				.description("How long, in seconds, a browser may reuse a preflight answer before sending another one. 0 or a negative value sends no Access-Control-Max-Age header (the browser default of a few seconds). Browsers cap the value: Chromium at 7200, Firefox at 86400.")
+				.format(Parameter.Format.NUMBER)
+				.rule(Parameter.Rule.INTEGER)
+				.optional(true)
+				.defaultValue(7200)
 				)
 			.add(new Parameter("headers")
 				.summary("Access-Control-Allow-Headers")
