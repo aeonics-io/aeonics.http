@@ -64,6 +64,7 @@ public class HttpServer extends Origin
 				{
 					try { connection.close(); } catch(Exception e) { /* ignore */ }
 					Manager.of(Logger.class).warning(HttpServer.class, "Unsupported protocol version: {}", connection.alpn());
+					return;
 				}
 				
 				p.onRequest().then((m, protocol) -> 
