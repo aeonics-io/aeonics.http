@@ -15,6 +15,7 @@ import aeonics.entity.Step.Destination;
 import aeonics.manager.Logger;
 import aeonics.manager.Manager;
 import aeonics.template.Channel;
+import aeonics.util.StringUtils;
 
 public class HttpResponse extends Destination
 {
@@ -268,6 +269,102 @@ public class HttpResponse extends Destination
 			if( v.strip().equals("*") || v.strip().equalsIgnoreCase(name) ) return;
 		removeHeader(headers, "Vary");
 		headers.put("Vary", vary.isEmpty() ? name : vary + ", " + name);
+	}
+	
+	/**
+	 * Checks that a value is a valid host, with an optional port (the Host header, the authority of a URL).
+	 * <p>The host is a host name, an IPv4 address or an IPv6 address between brackets. A host name is made of labels
+	 * of 1 to 63 letters, digits, {@code -} and {@code _}, a label does not start or end with {@code -}, the name has
+	 * at most 253 characters and may end with a dot. An international name is in its ASCII form ({@code xn--}).
+	 * The port, when present, is 1 to 65535.</p>
+	 * @param value the host and optional port
+	 * @return true if the value is a valid host
+	 */
+	public static boolean isHost(String value)
+	{
+		if( value == null || value.isEmpty() ) return false;
+		String host = value;
+		int end = value.startsWith("[") ? value.indexOf(']') + 1 : value.indexOf(':');
+		if( end > 0 && end < value.length() )
+		{
+			if( value.charAt(end) != ':' || !isPort(value.substring(end + 1)) ) return false;
+			host = value.substring(0, end);
+		}
+		else if( end == 0 ) return false;
+		
+		if( host.startsWith("[") ) return isIPv6(host);
+		return isHostName(host, false);
+	}
+	
+	/**
+	 * Checks that a value is a valid host pattern (the virtual host of a router): a host as {@link #isHost(String)}
+	 * describes it without its port, in which a label may also be or hold the wildcards {@code *}, {@code +} and
+	 * {@code #}, and which may start with {@code !} to invert it.
+	 * @param value the host pattern
+	 * @return true if the value is a valid host pattern
+	 */
+	public static boolean isHostPattern(String value)
+	{
+		if( value == null || value.isEmpty() ) return false;
+		if( value.startsWith("!") ) value = value.substring(1);
+		if( value.startsWith("[") ) return isIPv6(value);
+		return isHostName(value, true);
+	}
+	
+	private static boolean isPort(String port)
+	{
+		// leading zeros are allowed (RFC 3986 port = *DIGIT), the value is what counts
+		if( port.isEmpty() || !StringUtils.isDigit(port) ) return false;
+		port = port.replaceFirst("^0+(?=.)", "");
+		return port.length() <= 5 && Integer.parseInt(port) >= 1 && Integer.parseInt(port) <= 65535;
+	}
+	
+	private static boolean isIPv6(String host)
+	{
+		if( host.length() < 4 || !host.startsWith("[") || !host.endsWith("]") ) return false;
+		String address = host.substring(1, host.length() - 1);
+		if( address.indexOf(':') < 0 ) return false;
+		for( int i = 0; i < address.length(); i++ )
+		{
+			char c = address.charAt(i);
+			if( !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') && !(c >= 'A' && c <= 'F') && c != ':' && c != '.' ) return false;
+		}
+		// a bracketed literal is parsed as an address, never resolved
+		try { return java.net.InetAddress.getByName(host) != null; }
+		catch(Exception e) { return false; }
+	}
+	
+	private static boolean isHostName(String host, boolean pattern)
+	{
+		if( host.endsWith(".") ) host = host.substring(0, host.length() - 1);
+		if( host.isEmpty() || host.length() > 253 ) return false;
+		
+		String[] labels = host.split("\\.", -1);
+		boolean digits = true;
+		for( String label : labels )
+		{
+			if( label.isEmpty() || label.length() > 63 ) return false;
+			boolean wildcard = false;
+			for( int i = 0; i < label.length(); i++ )
+			{
+				char c = label.charAt(i);
+				if( pattern && (c == '*' || c == '+' || c == '#') ) { wildcard = true; continue; }
+				if( !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') && c != '-' && c != '_' ) return false;
+				if( c < '0' || c > '9' ) digits = false;
+			}
+			if( !wildcard && (label.startsWith("-") || label.endsWith("-")) ) return false;
+			if( wildcard ) digits = false;
+		}
+		
+		// a name made of digits only is an IPv4 address: four decimal octets without leading zeros (RFC 3986 dec-octet),
+		// a leading zero would be read as octal by browsers
+		if( digits )
+		{
+			if( labels.length != 4 ) return false;
+			for( String label : labels )
+				if( label.length() > 3 || (label.length() > 1 && label.charAt(0) == '0') || Integer.parseInt(label) > 255 ) return false;
+		}
+		return true;
 	}
 	
 	/**
