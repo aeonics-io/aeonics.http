@@ -18,7 +18,6 @@ import aeonics.manager.Logger;
 import aeonics.manager.Manager;
 import aeonics.manager.Network;
 import aeonics.util.Callback;
-import aeonics.util.Functions.BiConsumer;
 import aeonics.util.Json;
 import aeonics.util.StringUtils;
 
@@ -57,15 +56,16 @@ public class Http1 implements HttpProtocol
 							if( m != null )
 							{
 								m.connection(connection());
+								// a handler is called as if asynchronously: it answers its own failures, only an Error reaches this loop
 								processing = true;
-								// the handlers are called here rather than through the callback trigger, which contains their
-								// failures: a failure must reach this loop to answer the request and close the connection
-								for( BiConsumer<Message, HttpProtocol> handler : onRequest() )
-								{
-									handler.accept(m, this);
-									if( handler instanceof Callback.Once ) onRequest().remove(handler);
-								}
+								onRequest().trigger(m);
 								processing = false;
+								// a handler may have answered and closed the connection: nothing more is read from it
+								if( !c.active() )
+								{
+									parseState.reset();
+									return;
+								}
 							}
 							else if( parseState.expectContinue )
 							{

@@ -1,6 +1,5 @@
 package aeonics.http;
 
-import java.io.IOException;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
@@ -97,10 +96,18 @@ public class HttpServer extends Origin
 						}
 						
 						try { m.connection().write(sb.toString()); }
-						catch(IOException ioe)
+						catch(Exception failed)
 						{
 							try { m.connection().close(); } catch(Exception x) { /* ignore */ }
 						}
+					}
+					catch(Throwable t)
+					{
+						// the request could not reach the flow: it is answered here, the connection in an unknown state is closed
+						Manager.of(Logger.class).warning(HttpServer.class, t);
+						try { m.connection().write("HTTP/1.1 500 " + HttpResponse.reason(500) + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); }
+						catch(Throwable x) { /* ignore */ }
+						try { m.connection().close(); } catch(Throwable x) { /* ignore */ }
 					}
 				});
 			});
