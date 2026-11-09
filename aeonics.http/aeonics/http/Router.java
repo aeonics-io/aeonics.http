@@ -91,8 +91,9 @@ public class Router extends Action
 			r.content(dataResponse(response));
 			
 			Data h = r.content().get("headers");
-			if( !h.containsKey("Date") ) h.put("Date", getDate());
-			if( !h.containsKey("Connection") )
+			// a header set by an endpoint or a filter is found whatever the case of its name
+			if( HttpResponse.header(h, "Date").isEmpty() ) h.put("Date", getDate());
+			if( HttpResponse.header(h, "Connection").isEmpty() )
 			{
 				if( !request.content().get("headers").isEmpty("connection") )
 					h.put("Connection", request.content().get("headers").get("connection"));
