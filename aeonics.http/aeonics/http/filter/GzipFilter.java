@@ -1,9 +1,8 @@
 package aeonics.http.filter;
 
 import java.io.ByteArrayOutputStream;
-import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.util.Locale;
+import java.util.Set;
 import java.util.function.Supplier;
 import java.util.zip.GZIPOutputStream;
 
@@ -28,14 +27,13 @@ public class GzipFilter extends Filter
 			
 			String mime = response.asString("mime");
 			
-			// we consider that image, audio and video are already compressed. So GZIP them would make it worse 
-			String type = mime.toLowerCase(Locale.ROOT);
-			if( type.startsWith("image") || type.startsWith("audio") || type.startsWith("video") )
+			// only the types that benefit are compressed: text, and a few binary formats that are not compressed already
+			if( !compressible(mime) )
 				return null;
 			
 			// the octets HttpResponse would send, so that decompressing gives them back
-			Charset charset = HttpResponse.charset(mime);
-			byte[] body = response.asString("body").getBytes(charset);
+			String text = response.asString("body");
+			byte[] body = HttpResponse.bytes(text, mime);
 			
 			// small content might produce larger output
 			if( body.length < 150 )
@@ -53,8 +51,8 @@ public class GzipFilter extends Filter
 					g.write(body);
 					g.finish();
 					response.put("body", new String(zipped.toByteArray(), StandardCharsets.ISO_8859_1));
-					// the decompressed body is in that charset, the Content-Type keeps saying so
-					response.put("mime", HttpResponse.contentType(mime));
+					// the Content-Type names the charset of the decompressed octets, as HttpResponse would
+					response.put("mime", HttpResponse.contentType(mime, text));
 					response_headers.put("Content-Encoding", "gzip");
 				}
 			}
@@ -65,6 +63,20 @@ public class GzipFilter extends Filter
 			
 			return null;
 		}
+		
+		/**
+		 * Checks whether a media type benefits from compression: a text type, or one of the binary formats that are
+		 * not compressed already (WebAssembly, TrueType and OpenType fonts, icons and bitmaps)
+		 * @param mime the media type, with its parameters
+		 * @return true if the body is worth compressing
+		 */
+		private static boolean compressible(String mime)
+		{
+			return HttpResponse.isText(mime) || COMPRESSIBLE.contains(HttpResponse.baseType(mime));
+		}
+		
+		private static final Set<String> COMPRESSIBLE = Set.of("application/wasm", "font/ttf", "font/otf",
+			"application/x-font-ttf", "application/x-font-otf", "image/x-icon", "image/vnd.microsoft.icon", "image/bmp");
 		
 		/**
 		 * Checks whether an Accept-Encoding value accepts gzip (RFC 9110 sec. 12.5.3): {@code gzip} or its alias

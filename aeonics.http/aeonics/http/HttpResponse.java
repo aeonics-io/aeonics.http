@@ -36,13 +36,14 @@ public class HttpResponse extends Destination
 				// FIX Content-Length AND Content-Type
 				// an encoded body is already the octets to send, one char per octet
 				String mime = c.asString("mime");
-				Charset charset = StandardCharsets.ISO_8859_1;
+				byte[] body;
 				if( header(h, "Content-Encoding").isEmpty() )
 				{
-					charset = charset(mime);
-					mime = contentType(mime);
+					body = bytes(c.asString("body"), mime);
+					mime = contentType(mime, c.asString("body"));
 				}
-				byte[] body = c.asString("body").getBytes(charset);
+				else
+					body = c.asString("body").getBytes(StandardCharsets.ISO_8859_1);
 				// the mime is the one source of the Content-Type, the body the one source of the Content-Length
 				removeHeader(h, "Content-Length");
 				removeHeader(h, "Content-Type");
@@ -105,7 +106,7 @@ public class HttpResponse extends Destination
 					else throw e;
 				}
 				
-				if( h.asString("Connection").equalsIgnoreCase("close") )
+				if( header(h, "Connection").equalsIgnoreCase("close") )
 					message.connection().close();
 			}
 			catch(Exception e)
@@ -135,9 +136,9 @@ public class HttpResponse extends Destination
 	}
 	
 	/**
-	 * Returns the charset a body of this media type is sent in. A text type ({@code text/*} or
-	 * {@code application/json}) is sent in the charset its {@code charset} parameter names, UTF-8 when there is
-	 * none or it is not supported. Any other body is raw octets, one char per octet (ISO-8859-1).
+	 * Returns the charset a body of this media type is sent in. A text type ({@code text/*}, JSON, JavaScript, XML,
+	 * or a {@code +json} or {@code +xml} type) is sent in the charset its {@code charset} parameter names, UTF-8 when
+	 * there is none or it is not supported. Any other body is raw octets, one char per octet (ISO-8859-1).
 	 * @param mime the media type, with its parameters
 	 * @return the charset of the body
 	 */
@@ -150,18 +151,36 @@ public class HttpResponse extends Destination
 	}
 	
 	/**
-	 * Returns the Content-Type to send for this media type: it names the charset a text body is sent in. A text
-	 * type without a {@code charset} parameter, or with an unsupported one, gets {@code charset=UTF-8}.
+	 * Returns the octets sent for a body of this media type. A text body declared in a charset other than UTF-8 is
+	 * encoded in it. Otherwise a body holding a char above U+00FF is text and is encoded in UTF-8, and any other body
+	 * is already octets, one char per octet (file content read as ISO-8859-1), and is sent as is, never encoded twice.
+	 * @param body the body
 	 * @param mime the media type, with its parameters
+	 * @return the octets to send
+	 */
+	public static byte[] bytes(String body, String mime)
+	{
+		Charset charset = charset(mime);
+		if( charset.equals(StandardCharsets.UTF_8) && !hasWideChar(body) ) return body.getBytes(StandardCharsets.ISO_8859_1);
+		return body.getBytes(charset);
+	}
+	
+	/**
+	 * Returns the Content-Type to send for a body of this media type: it names the charset of the octets sent. A text
+	 * type declared in a charset other than UTF-8 keeps it. Otherwise it says {@code charset=UTF-8} when the octets
+	 * sent are UTF-8 text (encoded from chars, or already UTF-8 octets), and names no charset when they are other
+	 * octets, whose encoding is unknown.
+	 * @param mime the media type, with its parameters
+	 * @param body the body
 	 * @return the Content-Type value
 	 */
-	public static String contentType(String mime)
+	public static String contentType(String mime, String body)
 	{
 		if( !isText(mime) ) return mime;
-		String name = parameter(mime, "charset");
-		if( supported(name) ) return mime;
+		if( !charset(mime).equals(StandardCharsets.UTF_8) ) return mime;
+		boolean utf8 = hasWideChar(body) || StringUtils.isUtf8(body);
 		
-		// drop an unsupported charset parameter, the body is sent in UTF-8
+		// the charset parameter is set from what is sent: dropped, then named when the octets are UTF-8
 		StringBuilder type = new StringBuilder();
 		for( String part : mime.split(";") )
 		{
@@ -170,7 +189,18 @@ public class HttpResponse extends Destination
 			if( type.length() > 0 ) type.append(';');
 			type.append(part);
 		}
-		return type.append("; charset=UTF-8").toString();
+		return utf8 ? type.append("; charset=UTF-8").toString() : type.toString();
+	}
+	
+	/**
+	 * Checks whether a body holds a char above U+00FF: it is then characters, not octets
+	 * @param body the body
+	 * @return true if a char is above U+00FF
+	 */
+	private static boolean hasWideChar(String body)
+	{
+		for( int i = 0; i < body.length(); i++ ) if( body.charAt(i) > 0xFF ) return true;
+		return false;
 	}
 	
 	/**
@@ -185,15 +215,28 @@ public class HttpResponse extends Destination
 	}
 	
 	/**
-	 * Checks whether a media type is text: {@code text/*} or {@code application/json}
+	 * Returns a media type without its parameters, in lowercase
+	 * @param mime the media type, with its parameters
+	 * @return the type and subtype in lowercase
+	 */
+	public static String baseType(String mime)
+	{
+		int semicolon = mime.indexOf(';');
+		return (semicolon < 0 ? mime : mime.substring(0, semicolon)).strip().toLowerCase(Locale.ROOT);
+	}
+	
+	/**
+	 * Checks whether a media type is text: {@code text/*}, {@code application/json}, {@code application/javascript},
+	 * {@code application/xml}, or any type with the {@code +json} or {@code +xml} structured syntax suffix
+	 * (RFC 6839), such as {@code application/problem+json} or {@code image/svg+xml}
 	 * @param mime the media type, with its parameters
 	 * @return true if the body is text
 	 */
-	private static boolean isText(String mime)
+	public static boolean isText(String mime)
 	{
-		int semicolon = mime.indexOf(';');
-		String type = (semicolon < 0 ? mime : mime.substring(0, semicolon)).strip().toLowerCase(Locale.ROOT);
-		return type.startsWith("text/") || type.equals("application/json");
+		String type = baseType(mime);
+		return type.startsWith("text/") || type.equals("application/json") || type.equals("application/javascript")
+			|| type.equals("application/xml") || type.endsWith("+json") || type.endsWith("+xml");
 	}
 	
 	/**
