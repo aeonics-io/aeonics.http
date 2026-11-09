@@ -42,13 +42,14 @@ public class Websocket implements HttpProtocol
 		this.connection.onReady().clear();
 		this.connection.onReady().then((_null, c) ->
 		{
-			while( c.hasNext() )
+			// a closed connection is not read any more, even if data was already queued
+			while( c.active() && c.hasNext() )
 			{
-		         if (!busy.compareAndSet(false, true)) return;
-		         
-		         try
-		         {
-					for( byte[] data = c.next(); data != null; data = c.next() )
+				if( !busy.compareAndSet(false, true) ) return;
+				
+				try
+				{
+					for( byte[] data = c.next(); data != null && c.active(); data = c.next() )
 					{
 						Message m;
 						do
@@ -56,23 +57,26 @@ public class Websocket implements HttpProtocol
 							m = parse(data, parseState);
 							if( m != null )
 							{
+								// a handler is called as if asynchronously: it answers its own failures
 								m.connection(connection());
 								onRequest().trigger(m);
 							}
 							data = null;
-						} while( m != null );
-					} 
-		         } 
-		         catch(WebsocketParseException e)
-		         {
-		        	 Manager.of(Logger.class).fine(Websocket.class, "Websocket request parsing error: {}", e.getMessage());
-		        	 try { c.close(); } catch(Exception x) { /* ignore */ }
-		         }
-		         finally
-		         { 
-		             busy.set(false);
-		         }
-		     }
+						} while( m != null && c.active() );
+					}
+				}
+				catch(Throwable t)
+				{
+					// an unexpected failure leaves the connection in an unknown state: it is closed
+					Manager.of(Logger.class).warning(Websocket.class, t);
+					close(1011);
+					return;
+				}
+				finally
+				{
+					busy.set(false);
+				}
+			}
 		});
 		
 		// send PING request every 10s
@@ -86,7 +90,7 @@ public class Websocket implements HttpProtocol
 				if( count > 0 )
 					send(null, OP_PING);
 				count++;
-				return Math.max(0, 10_000);
+				return 10_000;
 			}
 		});
 	}
@@ -96,6 +100,7 @@ public class Websocket implements HttpProtocol
 		ByteArrayOutputStream input = new ByteArrayOutputStream();
 		ByteArrayOutputStream payload = new ByteArrayOutputStream();
 		
+		/** the opcode of the data message being reassembled from fragments, 0 when none */
 		int OPCODE = 0;
 		
 		public void reset()
@@ -133,6 +138,8 @@ public class Websocket implements HttpProtocol
 		{
 			do
 			{
+				// nothing is processed once the connection is closed, by a CLOSE frame or an error
+				if( !connection.active() ) return null;
 				if( _1_parseFrame(state) )
 				{
 					byte[] payload = state.payload.toByteArray();
@@ -169,8 +176,8 @@ public class Websocket implements HttpProtocol
 	 */
 	private boolean _1_parseFrame(final State state) throws WebsocketParseException
 	{
-		int minFrameSize = 6;
-		if( state.input.size() < minFrameSize ) throw new Incomplete();
+		// RFC 6455 sec. 5.2: 2 header octets, an extended length of 0, 2 or 8 octets, a 4 octet masking key
+		if( state.input.size() < 2 ) throw new Incomplete();
 		
 		byte[] data = state.input.toByteArray();
 		int index = 0;
@@ -178,8 +185,11 @@ public class Websocket implements HttpProtocol
 		int FIN = (b >> 7);
 		int OPCODE = (b & 0xF);
 		
-		if( FIN == 0 && OPCODE > 2 )
-			throw new WebsocketParseException("Invalid OPCODE with FIN", 1002);
+		// no extension is negotiated: the reserved bits are 0
+		if( (b & 0x70) != 0 )
+			throw new WebsocketParseException("Reserved bits set", 1002);
+		if( (OPCODE >= 3 && OPCODE <= 7) || OPCODE >= 11 )
+			throw new WebsocketParseException("Invalid OPCODE", 1002);
 		
 		b = data[index++] & 0xFF;
 		int MASK = (b >> 7);
@@ -189,22 +199,39 @@ public class Websocket implements HttpProtocol
 		long PAYLOAD_LEN = (b & 0x7F);
 		if( PAYLOAD_LEN == 126 )
 		{
-			minFrameSize = 8;
-			if( data.length < minFrameSize ) throw new Incomplete();
-			PAYLOAD_LEN = (((data[index++] & 0xFF) << 8) | (data[index++] & 0xFF)); 
+			if( data.length < index + 2 ) throw new Incomplete();
+			PAYLOAD_LEN = ((data[index++] & 0xFF) << 8) | (data[index++] & 0xFF);
+			// the length is encoded in the minimal number of octets
+			if( PAYLOAD_LEN < 126 )
+				throw new WebsocketParseException("Length not minimally encoded", 1002);
 		}
 		else if( PAYLOAD_LEN == 127 )
 		{
-			minFrameSize = 14;
-			if( data.length < minFrameSize ) throw new Incomplete();
-			PAYLOAD_LEN = (((data[index++] & 0xFF) << 56) | ((data[index++] & 0xFF) << 48) | ((data[index++] & 0xFF) << 40) | ((data[index++] & 0xFF) << 32) | ((data[index++] & 0xFF) << 24) | ((data[index++] & 0xFF) << 16)| ((data[index++] & 0xFF) << 8) | (data[index++] & 0xFF));
+			if( data.length < index + 8 ) throw new Incomplete();
+			PAYLOAD_LEN = 0;
+			for( int i = 0; i < 8; i++ )
+				PAYLOAD_LEN = (PAYLOAD_LEN << 8) | (data[index++] & 0xFF);
+			// the most significant bit is 0, and the length is encoded in the minimal number of octets
+			if( PAYLOAD_LEN < 0 )
+				throw new WebsocketParseException("Invalid length", 1002);
+			if( PAYLOAD_LEN <= 0xFFFF )
+				throw new WebsocketParseException("Length not minimally encoded", 1002);
 		}
+		
+		// RFC 6455 sec. 5.5: a control frame is not fragmented and holds at most 125 octets
+		if( OPCODE >= OP_CLOSE && (FIN == 0 || PAYLOAD_LEN > 125) )
+			throw new WebsocketParseException("Invalid control frame", 1002);
+		
+		// RFC 6455 sec. 5.4: a continuation belongs to a message in progress, a new data message waits for its end
+		if( OPCODE == OP_CONTINUE && state.OPCODE == 0 )
+			throw new WebsocketParseException("Continuation without a message", 1002);
+		if( (OPCODE == OP_TEXT || OPCODE == OP_BINARY) && state.OPCODE != 0 )
+			throw new WebsocketParseException("New message inside a fragmented message", 1002);
 		
 		if( PAYLOAD_LEN + state.payload.size() > MAX_BODY_SIZE )
 			throw new WebsocketParseException("Request too large", 1009);
 		
-		minFrameSize = (int) (PAYLOAD_LEN + 6);
-		if( data.length < minFrameSize ) throw new Incomplete();
+		if( data.length < index + 4 + PAYLOAD_LEN ) throw new Incomplete();
 		
 		byte[] MASKING_KEY = new byte[] { data[index++], data[index++], data[index++], data[index++] };
 		byte[] frame = Arrays.copyOfRange(data, index, (int) (index + PAYLOAD_LEN));
@@ -219,6 +246,7 @@ public class Websocket implements HttpProtocol
 		
 		_2_processFrame(FIN, OPCODE, frame, state);
 		
+		if( OPCODE == OP_TEXT || OPCODE == OP_BINARY ) state.OPCODE = OPCODE;
 		if( FIN == 1 && OPCODE <= OP_BINARY )
 			return true;
 		else
@@ -251,6 +279,7 @@ public class Websocket implements HttpProtocol
 	
 	public void close(int error)
 	{
+		if( !connection.active() ) return;
 		send(new byte[] { (byte) (error >> 8), (byte) (error & 0xFF) }, OP_CLOSE);
 		try { this.connection.close(); } catch(Exception e) { /* ignore */ }
 	}
