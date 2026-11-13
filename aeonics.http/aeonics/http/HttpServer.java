@@ -66,57 +66,77 @@ public class HttpServer extends Origin
 					return;
 				}
 				
-				p.onRequest().then((m, protocol) -> 
-				{
-					try
-					{
-						authenticate(m);
-						authorize(m);
-						m.metadata().put("tls", tls);
-						produce(m, "request");
-					}
-					catch(SecurityException e)
-					{
-						boolean isAuthenticated = m.content().get("headers").containsKey("authorization");
-						StringBuilder sb = new StringBuilder();
-						
-						if( !isAuthenticated )
-						{
-							sb.append("HTTP/");
-							sb.append(m.content().asString("version"));
-							sb.append(" 401 Unauthorized\r\n");
-							sb.append("WWW-Authenticate: Bearer scope=\"topic http\"\r\nContent-Length: 0\r\n\r\n");
-						}
-						else
-						{
-							sb.append("HTTP/");
-							sb.append(m.content().asString("version"));
-							sb.append(" 403 Forbidden\r\n");
-							sb.append("Content-Length: 0\r\n\r\n");
-						}
-						
-						try
-						{
-							m.connection().write(sb.toString());
-							protocol.responded(m);
-						}
-						catch(Exception failed)
-						{
-							try { m.connection().close(); } catch(Exception x) { /* ignore */ }
-						}
-					}
-					catch(Throwable t)
-					{
-						// the request could not reach the flow: it is answered here, the connection in an unknown state is closed
-						Manager.of(Logger.class).warning(HttpServer.class, t);
-						try { m.connection().write("HTTP/1.1 500 " + HttpResponse.reason(500) + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); }
-						catch(Throwable x) { /* ignore */ }
-						try { m.connection().close(); } catch(Throwable x) { /* ignore */ }
-					}
-				});
+				p.onRequest().then((m, protocol) -> handle(m, protocol, tls));
 			});
 			
 			return server;
+		}
+		
+		/**
+		 * Handles a request read by a protocol: an authorized request is sent to the flow, a refused one is answered
+		 * 401 or 403, and a request that cannot reach the flow is answered with a bare 500 and its connection closed
+		 * @param m the request
+		 * @param protocol the protocol that read it
+		 * @param tls whether the connection is secure
+		 */
+		private void handle(Message m, HttpProtocol protocol, boolean tls)
+		{
+			try
+			{
+				authenticate(m);
+				authorize(m);
+				m.metadata().put("tls", tls);
+				produce(m, "request");
+			}
+			catch(SecurityException e)
+			{
+				// a refused request is answered here, as it does not reach the flow: when the refusal cannot be
+				// built, the server answers 500; when it cannot be written, the connection is closed
+				String answer;
+				try { answer = refusal(m); }
+				catch(Throwable t) { fail(m, t); return; }
+				
+				try
+				{
+					m.connection().write(answer);
+					protocol.responded(m);
+				}
+				catch(Throwable failed)
+				{
+					try { m.connection().close(); } catch(Throwable x) { /* ignore */ }
+				}
+			}
+			catch(Throwable t)
+			{
+				fail(m, t);
+			}
+		}
+		
+		/**
+		 * Returns the answer to a refused request: 401 when it carries no credentials, so the client may authenticate,
+		 * 403 when its credentials are not enough
+		 * @param request the refused request
+		 * @return the answer, status line and headers
+		 */
+		private static String refusal(Message request)
+		{
+			boolean authenticated = request.content().isMap("headers") && request.content().get("headers").containsKey("authorization");
+			if( !authenticated )
+				return "HTTP/1.1 401 " + HttpResponse.reason(401) + "\r\nWWW-Authenticate: Bearer scope=\"topic http\"\r\nContent-Length: 0\r\n\r\n";
+			return "HTTP/1.1 403 " + HttpResponse.reason(403) + "\r\nContent-Length: 0\r\n\r\n";
+		}
+		
+		/**
+		 * Answers a request that could not reach the flow with a bare 500 and closes the connection, in an unknown state
+		 * @param request the request
+		 * @param t the failure
+		 */
+		private static void fail(Message request, Throwable t)
+		{
+			Manager.of(Logger.class).warning(HttpServer.class, t);
+			try { request.connection().write("HTTP/1.1 500 " + HttpResponse.reason(500) + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); }
+			catch(Throwable x) { /* ignore */ }
+			try { request.connection().close(); } catch(Throwable x) { /* ignore */ }
 		}
 		
 		private void checkServerCertificate(ZonedDateTime now)
