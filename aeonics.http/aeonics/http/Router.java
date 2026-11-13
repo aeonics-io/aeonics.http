@@ -87,6 +87,8 @@ public class Router extends Action
 		{
 			Message r = new Message(request.key());
 			r.connection(request.connection());
+			// the position of the request on its connection: the protocol pairs the response with its request
+			if( request.metadata().containsKey("sequence") ) r.metadata().put("sequence", request.metadata().get("sequence"));
 			r.user(request.user());
 			r.content(dataResponse(response));
 			

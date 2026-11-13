@@ -95,7 +95,11 @@ public class HttpServer extends Origin
 							sb.append("Content-Length: 0\r\n\r\n");
 						}
 						
-						try { m.connection().write(sb.toString()); }
+						try
+						{
+							m.connection().write(sb.toString());
+							protocol.responded(m);
+						}
 						catch(Exception failed)
 						{
 							try { m.connection().close(); } catch(Exception x) { /* ignore */ }
