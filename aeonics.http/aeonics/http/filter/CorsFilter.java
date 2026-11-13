@@ -116,7 +116,7 @@ public class CorsFilter extends Filter
 				)
 			.add(new Parameter("headers")
 				.summary("Access-Control-Allow-Headers")
-				.description("The Access-Control-Allow-Headers response header is used in response to a preflight request which includes the Access-Control-Request-Headers to indicate which HTTP headers can be used during the actual request. The value should be a list of headers, separated by commas. If the special value '*' is used, the value is copied from the request 'Access-Control-Request-Headers' header.")
+				.description("The Access-Control-Allow-Headers response header tells a browser, on a preflight request, which HTTP headers can be used during the actual request. A configured comma-separated list of headers is sent as is on every preflight. With the special value '*', the request 'Access-Control-Request-Headers' header is copied, and nothing is sent when the preflight requests no header.")
 				.format(Parameter.Format.TEXT)
 				.optional(true)
 				.defaultValue("*")
