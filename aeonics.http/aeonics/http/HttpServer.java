@@ -74,7 +74,10 @@ public class HttpServer extends Origin
 		
 		/**
 		 * Handles a request read by a protocol: an authorized request is sent to the flow, a refused one is answered
-		 * 401 or 403, and a request that cannot reach the flow is answered with a bare 500 and its connection closed
+		 * 401 or 403, and a request that cannot reach the flow is answered with a bare 500 and its connection closed.
+		 * A CORS preflight is sent to the flow without being authorized: a browser never sends credentials with it
+		 * (Fetch standard), so authorizing it would refuse every cross-origin call to a guarded path. In the default
+		 * flow, the OPTIONS method filter answers it before any endpoint, and the CORS filter adds its headers.
 		 * @param m the request
 		 * @param protocol the protocol that read it
 		 * @param tls whether the connection is secure
@@ -84,7 +87,7 @@ public class HttpServer extends Origin
 			try
 			{
 				authenticate(m);
-				authorize(m);
+				if( !preflight(m) ) authorize(m);
 				m.metadata().put("tls", tls);
 				produce(m, "request");
 			}
@@ -110,6 +113,20 @@ public class HttpServer extends Origin
 			{
 				fail(m, t);
 			}
+		}
+		
+		/**
+		 * Returns whether the request is a CORS preflight: an OPTIONS request with an Origin that names the method of
+		 * the request to come
+		 * @param request the request
+		 * @return true for a CORS preflight
+		 */
+		private static boolean preflight(Message request)
+		{
+			Data content = request.content();
+			if( !content.asString("method").equals("OPTIONS") || !content.isMap("headers") ) return false;
+			Data headers = content.get("headers");
+			return !headers.isEmpty("origin") && !headers.isEmpty("access-control-request-method");
 		}
 		
 		/**
