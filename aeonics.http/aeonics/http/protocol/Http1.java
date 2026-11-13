@@ -47,6 +47,12 @@ public class Http1 implements HttpProtocol
 	private AtomicLong sequence = new AtomicLong(0);
 	
 	/**
+	 * Holds a dispatch (waiting set, then pause) and an answer (waiting cleared, then resume) apart: a request
+	 * dispatched by another thread between the two steps of an answer would otherwise be resumed while it waits
+	 */
+	private final Object pausing = new Object();
+	
+	/**
 	 * The bytes read after the request being processed, processed once it is answered
 	 */
 	private volatile byte[] pending = null;
@@ -61,9 +67,12 @@ public class Http1 implements HttpProtocol
 	
 	public void responded(Message response)
 	{
-		if( response == null || response.metadata().asLong("sequence") != sequence.get() ) return;
-		if( !waiting.compareAndSet(true, false) ) return;
-		connection.resume();
+		synchronized(pausing)
+		{
+			if( response == null || response.metadata().asLong("sequence") != sequence.get() ) return;
+			if( !waiting.compareAndSet(true, false) ) return;
+			connection.resume();
+		}
 		read();
 	}
 	
@@ -97,8 +106,11 @@ public class Http1 implements HttpProtocol
 							// requests is held back by the transport instead of filling the memory
 							data = parseState.remaining;
 							if( data != null && data.length > 0 ) pending = data;
-							waiting.set(true);
-							c.pause();
+							synchronized(pausing)
+							{
+								waiting.set(true);
+								c.pause();
+							}
 							
 							// a handler is called as if asynchronously: it answers its own failures, only an Error reaches this loop.
 							// The response may be written before the handler returns: the loop checks again whether to go on
