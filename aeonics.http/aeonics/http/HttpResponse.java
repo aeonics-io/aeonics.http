@@ -12,6 +12,7 @@ import java.util.function.Supplier;
 import aeonics.data.Data;
 import aeonics.entity.Message;
 import aeonics.entity.Step.Destination;
+import aeonics.http.protocol.HttpProtocol;
 import aeonics.manager.Logger;
 import aeonics.manager.Manager;
 import aeonics.template.Channel;
@@ -108,6 +109,12 @@ public class HttpResponse extends Destination
 				
 				if( header(h, "Connection").equalsIgnoreCase("close") )
 					message.connection().close();
+				else
+				{
+					// the protocol processes the next request on the connection once this one is answered
+					HttpProtocol p = HttpProtocol.of(message.connection());
+					if( p != null ) p.responded(message);
+				}
 			}
 			catch(Exception e)
 			{

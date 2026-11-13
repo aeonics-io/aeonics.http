@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import aeonics.data.Data;
 import aeonics.entity.Message;
@@ -32,87 +33,146 @@ public class Http1 implements HttpProtocol
 	private AtomicBoolean busy = new AtomicBoolean(false);
 	private State parseState = new State();
 	
+	/**
+	 * A request is processed and not answered yet. Responses are sent in request order (RFC 9112 sec. 9.3.2):
+	 * the next request is not processed before, even when it is already read in full.
+	 */
+	private AtomicBoolean waiting = new AtomicBoolean(false);
+	
+	/**
+	 * The position of the last request processed on the connection, carried by its response in the
+	 * {@code sequence} metadata: a response to another request (a second answer to the same one) is not taken
+	 * as its answer
+	 */
+	private AtomicLong sequence = new AtomicLong(0);
+	
+	/**
+	 * Holds a dispatch (waiting set, then pause) and an answer (waiting cleared, then resume) apart: a request
+	 * dispatched by another thread between the two steps of an answer would otherwise be resumed while it waits
+	 */
+	private final Object pausing = new Object();
+	
+	/**
+	 * The bytes read after the request being processed, processed once it is answered
+	 */
+	private volatile byte[] pending = null;
+	
 	public Http1(Network.Connection connection)
 	{
 		this.connection = connection;
 		HttpProtocol.watch(this);
 		
-		this.connection.onReady().then((_null, c) ->
+		this.connection.onReady().then((_null, c) -> read());
+	}
+	
+	public void responded(Message response)
+	{
+		synchronized(pausing)
 		{
-			// a closed connection is not read any more, even if data was already queued
-			while( c.active() && c.hasNext() )
+			if( response == null || response.metadata().asLong("sequence") != sequence.get() ) return;
+			if( !waiting.compareAndSet(true, false) ) return;
+			connection.resume();
+		}
+		read();
+	}
+	
+	private void read()
+	{
+		Network.Connection c = connection;
+		
+		// a closed connection is not read any more, even if data was already queued
+		while( c.active() && !waiting.get() && (pending != null || c.hasNext()) )
+		{
+			if( !busy.compareAndSet(false, true) ) return;
+			
+			// whether a complete request is being processed, as opposed to being parsed
+			boolean processing = false;
+			try
 			{
-				if( !busy.compareAndSet(false, true) ) return;
+				byte[] data = pending;
+				pending = null;
+				if( data == null ) data = c.next();
 				
-				// whether a complete request is being processed, as opposed to being parsed
-				boolean processing = false;
-				try
+				reading: for( ; data != null; data = c.next() )
 				{
-					for( byte[] data = c.next(); data != null; data = c.next() )
+					do
 					{
-						do
+						Message m = parse(data, parseState);
+						if( m != null )
 						{
-							Message m = parse(data, parseState);
-							if( m != null )
-							{
-								m.connection(connection());
-								// a handler is called as if asynchronously: it answers its own failures, only an Error reaches this loop
-								processing = true;
-								onRequest().trigger(m);
-								processing = false;
-								// a handler may have answered and closed the connection: nothing more is read from it
-								if( !c.active() )
-								{
-									parseState.reset();
-									return;
-								}
-							}
-							else if( parseState.expectContinue )
-							{
-								// the headers are accepted and the client waits before sending the body
-								parseState.expectContinue = false;
-								try { c.write("HTTP/1.1 100 Continue\r\n\r\n"); }
-								catch(Exception x)
-								{
-									try { c.close(); } catch(Exception y) { /* ignore */ }
-									return;
-								}
-							}
+							m.connection(c);
+							m.metadata().put("sequence", sequence.incrementAndGet());
+							// the rest waits for the response, and so does the network: a peer that sends many
+							// requests is held back by the transport instead of filling the memory
 							data = parseState.remaining;
-						} while( data != null && data.length > 0 );
-					}
-				}
-				catch(HttpParseException e)
-				{
-					Manager.of(Logger.class).fine(HttpServer.class, "Http request parsing error: {}", e.getMessage());
-					if( e.status() > 0 )
-					{
-						try { c.write("HTTP/1.1 " + e.status() + " " + HttpResponse.reason(e.status()) + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); }
-						catch(Exception x) { /* ignore */ }
-					}
-					try { c.close(); } catch(Exception x) { /* ignore */ }
-					return;
-				}
-				catch(Throwable t)
-				{
-					// an unexpected failure leaves the connection in an unknown state: it is closed. A failure while a
-					// complete request was processed is answered first; inside the parser, where the request stands is unknown
-					Manager.of(Logger.class).warning(HttpServer.class, t);
-					if( processing )
-					{
-						try { c.write("HTTP/1.1 500 " + HttpResponse.reason(500) + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); }
-						catch(Exception x) { /* ignore */ }
-					}
-					parseState.reset();
-					try { c.close(); } catch(Exception x) { /* ignore */ }
-					return;
-				}
-				finally
-				{
-					busy.set(false);
+							if( data != null && data.length > 0 ) pending = data;
+							synchronized(pausing)
+							{
+								waiting.set(true);
+								c.pause();
+							}
+							
+							// a handler is called as if asynchronously: it answers its own failures, only an Error reaches this loop.
+							// The response may be written before the handler returns: the loop checks again whether to go on
+							processing = true;
+							onRequest().trigger(m);
+							processing = false;
+							// a handler may have answered and closed the connection: nothing more is read from it
+							if( !c.active() )
+							{
+								parseState.reset();
+								pending = null;
+								return;
+							}
+							break reading;
+						}
+						else if( parseState.expectContinue )
+						{
+							// the headers are accepted and the client waits before sending the body
+							parseState.expectContinue = false;
+							try { c.write("HTTP/1.1 100 Continue\r\n\r\n"); }
+							catch(Exception x)
+							{
+								try { c.close(); } catch(Exception y) { /* ignore */ }
+								return;
+							}
+						}
+						data = parseState.remaining;
+					} while( data != null && data.length > 0 );
 				}
 			}
-		});
+			catch(HttpParseException e)
+			{
+				Manager.of(Logger.class).fine(HttpServer.class, "Http request parsing error: {}", e.getMessage());
+				if( e.status() > 0 )
+				{
+					try { c.write("HTTP/1.1 " + e.status() + " " + HttpResponse.reason(e.status()) + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); }
+					catch(Exception x) { /* ignore */ }
+				}
+				try { c.close(); } catch(Exception x) { /* ignore */ }
+				return;
+			}
+			catch(Throwable t)
+			{
+				// an unexpected failure leaves the connection in an unknown state: it is closed. A failure while a
+				// complete request was processed is answered first; inside the parser, where the request stands is unknown.
+				// Only one request is processed at a time, so the answer cannot fall inside another response
+				Manager.of(Logger.class).warning(HttpServer.class, t);
+				if( processing )
+				{
+					try { c.write("HTTP/1.1 500 " + HttpResponse.reason(500) + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); }
+					catch(Exception x) { /* ignore */ }
+				}
+				parseState.reset();
+				pending = null;
+				try { c.close(); } catch(Exception x) { /* ignore */ }
+				return;
+			}
+			finally
+			{
+				busy.set(false);
+			}
+		}
 	}
 	
 	public static class State

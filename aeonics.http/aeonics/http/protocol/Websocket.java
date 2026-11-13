@@ -31,6 +31,12 @@ public class Websocket implements HttpProtocol
 	private Callback<Message, HttpProtocol> onRequest = new Callback<>(this);
 	public Callback<Message, HttpProtocol> onRequest() { return onRequest; }
 	
+	/**
+	 * The upgrade response was written: the connection was paused by the HTTP/1 protocol until then,
+	 * the frames that follow are read by this protocol.
+	 */
+	public void responded(Message response) { connection.resume(); }
+	
 	private AtomicBoolean busy = new AtomicBoolean(false);
 	private State parseState = new State();
 	
