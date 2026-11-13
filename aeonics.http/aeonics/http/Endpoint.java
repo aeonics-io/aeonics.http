@@ -104,7 +104,9 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 		public String method() { return method; }
 		
 		/**
-		 * Set the HTTP method this endpoint accepts
+		 * Set the HTTP method this endpoint accepts.
+		 * <p>A CORS preflight reaches the flow without the http authorization, as browsers send it without
+		 * credentials: an endpoint that accepts the OPTIONS method on a path the http policies guard runs without them.</p>
 		 * @param value the HTTP method this endpoint accepts
 		 * @param <T> this endpoint type
 		 * @return this

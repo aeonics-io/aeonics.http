@@ -76,8 +76,8 @@ public class HttpServer extends Origin
 		 * Handles a request read by a protocol: an authorized request is sent to the flow, a refused one is answered
 		 * 401 or 403, and a request that cannot reach the flow is answered with a bare 500 and its connection closed.
 		 * A CORS preflight is sent to the flow without being authorized: a browser never sends credentials with it
-		 * (Fetch standard), so authorizing it would refuse every cross-origin call to a guarded path. In the default
-		 * flow, the OPTIONS method filter answers it before any endpoint, and the CORS filter adds its headers.
+		 * (Fetch standard), so authorizing it would refuse every cross-origin call to a guarded path. The flow is
+		 * expected to answer it before any endpoint.
 		 * @param m the request
 		 * @param protocol the protocol that read it
 		 * @param tls whether the connection is secure
@@ -237,7 +237,9 @@ public class HttpServer extends Origin
 				.summary("Http requests")
 				.description("This channel emits http requests that have been received from the network."))
 			.summary("HTTP Server")
-			.description("This data origin element acts as an HTTP server. It needs to be connected to a Router to process the requests and then send the reply to the message linked connection.")
+			.description("This data origin element acts as an HTTP server. It needs to be connected to a Router to process the requests and then send the reply to the message linked connection. "
+				+ "Every request is authorized by the http policies before it reaches the flow, except a CORS preflight (an OPTIONS request with Origin and Access-Control-Request-Method), which browsers send without credentials: "
+				+ "the flow must answer it before any endpoint, typically with the OPTIONS method filter, and no endpoint should serve the OPTIONS method on a guarded path.")
 			.add(new Parameter("port")
 				.summary("Port")
 				.description("The port number to listen on.")
