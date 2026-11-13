@@ -262,9 +262,11 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 	 * <p>The url may declare path parameters between curly braces, such as {@code /files/{name}}. Each path parameter
 	 * matches one or more characters of a single path segment, the literal text around it must match as written
 	 * ({@code /user/{id}.json} matches {@code /user/42.json} only), and its value is added to the <code>GET</code>
-	 * parameters. The value is taken from the decoded path, in which an encoded slash and an encoded percent stay
-	 * encoded as {@code %2F} and {@code %25}: the parameter receives them as is, for example {@code a%2Fb}, so an
-	 * encoded slash never creates a new path segment.</p>
+	 * parameters. A path parameter name is made of letters, digits and {@code _}, a name is declared once, and a path
+	 * segment holds at most one path parameter: a url that breaks these rules, or holds a brace outside a path
+	 * parameter, is refused when it is set. The value is taken from the decoded path, in which an encoded slash and
+	 * an encoded percent stay encoded as {@code %2F} and {@code %25}: the parameter receives them as is, for example
+	 * {@code a%2Fb}, so an encoded slash never creates a new path segment.</p>
 	 */
 	public abstract static class Rest extends Endpoint
 	{
@@ -282,51 +284,109 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 				snapshotMode(SnapshotMode.NONE);
 			}
 
+			/**
+			 * {@inheritDoc}
+			 * <p>The url is made absolute, then checked: a path parameter name is made of letters, digits and
+			 * {@code _}, a name is declared once, a path segment holds at most one path parameter, and no brace stands
+			 * outside a path parameter.</p>
+			 * @throws IllegalArgumentException if the url is null or breaks these rules, the url is not changed then
+			 */
 			@Override
-			public <T extends Endpoint.Type> T url(String value) { super.url(validate(value)); return (T) this; }
+			public <T extends Endpoint.Type> T url(String value)
+			{
+				Route r = route(value);
+				// the route is one value: a request routed while the url changes sees the old route or the new one whole
+				route = r;
+				super.url(r.url);
+				return (T) this;
+			}
 			
 			/**
-			 * Pattern that matches the url and extracts its parameters, or null if simple url
+			 * {@inheritDoc}
+			 * <p>It is the url of the route the endpoint matches with.</p>
 			 */
-			private Pattern urlParameterExtractor = null;
-			/**
-			 * Ordered list of url parameter names
-			 */
-			private List<String> urlParameterNames = null;
-			/**
-			 * Validates the url and prepares parameter extraction if needed
-			 * @param url the endpoint url
-			 * @return the normalized endpoint url
-			 */
-			private String validate(String url)
+			@Override
+			public String url()
 			{
+				Route r = route;
+				return r == null ? null : r.url;
+			}
+			
+			/**
+			 * The url, the pattern that matches it and extracts its path parameters (null for a url without any),
+			 * and the names of the path parameters in order
+			 */
+			private static class Route
+			{
+				final String url;
+				final Pattern pattern;
+				final List<String> names;
+				
+				Route(String url, Pattern pattern, List<String> names)
+				{
+					this.url = url;
+					this.pattern = pattern;
+					this.names = names;
+				}
+			}
+			
+			/**
+			 * The route of the url, null until a url is set
+			 */
+			private volatile Route route = null;
+			
+			/**
+			 * A valid path parameter name
+			 */
+			private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_]+");
+			
+			/**
+			 * Checks the url and prepares the extraction of its path parameters
+			 * @param url the endpoint url
+			 * @return the route of the url, made absolute
+			 * @throws IllegalArgumentException if the url is null or not a valid url template
+			 */
+			private static Route route(String url)
+			{
+				if( url == null ) throw new IllegalArgumentException("The url is null");
 				// make absolute url
 				if( !url.startsWith("/") ) url = "/" + url;
 				
-				if( url.indexOf('{') >= 0 )
+				List<String> names = new ArrayList<String>();
+				StringBuilder sb = new StringBuilder();
+				int literal = 0;
+				// whether the current path segment already holds a path parameter
+				boolean parameter = false;
+				for( int i = 0; i < url.length(); i++ )
 				{
-					urlParameterNames = new ArrayList<String>();
-					
-					StringBuilder sb = new StringBuilder();
-					Matcher m = Pattern.compile("\\{([^\\}]+)\\}").matcher(url);
-					int i = 0;
-					while( m.find() )
+					char c = url.charAt(i);
+					if( c == '/' ) parameter = false;
+					else if( c == '}' )
+						throw new IllegalArgumentException("Invalid url " + url + ": a closing brace stands outside a path parameter");
+					else if( c == '{' )
 					{
-						sb.append(Pattern.quote(url.substring(i, m.start())));
+						int close = url.indexOf('}', i);
+						if( close < 0 ) throw new IllegalArgumentException("Invalid url " + url + ": a brace is not closed");
+						String name = url.substring(i + 1, close);
+						if( !NAME.matcher(name).matches() )
+							throw new IllegalArgumentException("Invalid url " + url + ": the path parameter name '" + name + "' must be made of letters, digits and _");
+						if( parameter )
+							throw new IllegalArgumentException("Invalid url " + url + ": the path parameters " + names.get(names.size() - 1) + " and " + name + " are in the same path segment");
+						if( names.contains(name) )
+							throw new IllegalArgumentException("Invalid url " + url + ": the path parameter " + name + " is declared twice");
+						
+						parameter = true;
+						names.add(name);
+						sb.append(Pattern.quote(url.substring(literal, i)));
 						sb.append("([^/]+?)");
-						i = m.end();
-						urlParameterNames.add(m.group(1));
+						literal = close + 1;
+						i = close;
 					}
-					sb.append(Pattern.quote(url.substring(i)));
-					urlParameterExtractor = Pattern.compile(sb.toString());
-				}
-				else
-				{
-					urlParameterExtractor = null;
-					urlParameterNames = null;
 				}
 				
-				return url;
+				if( names.isEmpty() ) return new Route(url, null, List.of());
+				sb.append(Pattern.quote(url.substring(literal)));
+				return new Route(url, Pattern.compile(sb.toString()), List.copyOf(names));
 			}
 			
 			/**
@@ -338,8 +398,10 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			public boolean matchesPath(String url)
 			{
 				if( url == null || url.isEmpty() ) return false;
-				if( urlParameterExtractor == null ) return url.equals(url());
-				return urlParameterExtractor.matcher(url).matches();
+				Route r = route;
+				if( r == null ) return false;
+				if( r.pattern == null ) return url.equals(r.url);
+				return r.pattern.matcher(url).matches();
 			}
 			
 			/**
@@ -673,9 +735,10 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			public Data collectAndValidateParameters(Message request) throws Exception
 			{
 				// add url parameters as GET parameters
-				if( urlParameterExtractor != null )
+				Route r = route;
+				if( r != null && r.pattern != null )
 				{
-					Matcher m = urlParameterExtractor.matcher(request.content().asString("path"));
+					Matcher m = r.pattern.matcher(request.content().asString("path"));
 					if( m.matches() )
 					{
 						Data get = request.content().get("get");
@@ -684,8 +747,8 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 							get = Data.map();
 							request.content().put("get", get);
 						}
-						for( int i = 0; i < urlParameterNames.size(); i++ )
-							get.put(urlParameterNames.get(i), m.group(i+1));
+						for( int i = 0; i < r.names.size(); i++ )
+							get.put(r.names.get(i), m.group(i+1));
 					}
 				}
 				
