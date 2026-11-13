@@ -8,8 +8,10 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
 
 import aeonics.data.Data;
 import aeonics.entity.Message;
@@ -900,8 +902,8 @@ public class Http1 implements HttpProtocol
 				{
 					if( !mediaType(value).equals("form-data") )
 						throw new HttpParseException("Invalid multipart content disposition");
-					name = parameter(value, "name");
-					filename = parameter(value, "filename");
+					name = parameter(value, "name", true);
+					filename = parameter(value, "filename", true);
 				}
 				else
 					throw new HttpParseException("Illegal multipart header");
@@ -1047,6 +1049,12 @@ public class Http1 implements HttpProtocol
 	}
 	
 	/**
+	 * The escapes browsers write in the quoted parameters of a form part, with the characters they stand for
+	 */
+	private static final Pattern FORM_ESCAPES = Pattern.compile("%(22|0[aAdD])");
+	private static final Map<String, String> FORM_CHARACTERS = Map.of("%22", "\"", "%0A", "\n", "%0D", "\r");
+	
+	/**
 	 * Returns a parameter of a header value (RFC 9110 sec. 5.6.6): the parameters follow the first {@code ;},
 	 * their names are case-insensitive and their values are a token or a quoted string, which may hold a {@code ;}.
 	 * @param value the header value
@@ -1055,6 +1063,22 @@ public class Http1 implements HttpProtocol
 	 * @throws HttpParseException if the parameters are malformed
 	 */
 	private static String parameter(String value, String name) throws HttpParseException
+	{
+		return parameter(value, name, false);
+	}
+	
+	/**
+	 * Returns a parameter of a header value, as {@link #parameter(String, String)} does, or as browsers encode the
+	 * {@code Content-Disposition} of a form part (WHATWG multipart/form-data encoding): a quoted string holds no
+	 * escape, a backslash is a plain character, and the {@code %22}, {@code %0D} and {@code %0A} a browser writes
+	 * for {@code "}, CR and LF are decoded.
+	 * @param value the header value
+	 * @param name the parameter name
+	 * @param form whether the value is read as browsers encode a form part
+	 * @return the first value of the parameter, unquoted, or null if it is absent
+	 * @throws HttpParseException if the parameters are malformed
+	 */
+	private static String parameter(String value, String name, boolean form) throws HttpParseException
 	{
 		int i = value.indexOf(';');
 		while( i >= 0 && i < value.length() )
@@ -1077,12 +1101,12 @@ public class Http1 implements HttpProtocol
 				StringBuilder quoted = new StringBuilder();
 				for( i++; i < value.length() && value.charAt(i) != '"'; i++ )
 				{
-					if( value.charAt(i) == '\\' ) i++;
+					if( value.charAt(i) == '\\' && !form ) i++;
 					if( i < value.length() ) quoted.append(value.charAt(i));
 				}
 				if( i >= value.length() )
 					throw new HttpParseException("Unterminated quoted header parameter");
-				v = quoted.toString();
+				v = form ? FORM_ESCAPES.matcher(quoted).replaceAll(m -> FORM_CHARACTERS.get(m.group().toUpperCase(Locale.ROOT))) : quoted.toString();
 				i++;
 				while( i < value.length() && (value.charAt(i) == ' ' || value.charAt(i) == '\t') ) i++;
 				if( i < value.length() && value.charAt(i) != ';' )
