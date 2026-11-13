@@ -56,10 +56,8 @@ public class HttpResponse extends Destination
 				
 				StringBuilder sb = new StringBuilder(768);
 				
-				// STATUS LINE
-				sb.append("HTTP/");
-				sb.append(c.asString("version"));
-				sb.append(' ');
+				// STATUS LINE: the server answers in the version it implements, whatever the request version
+				sb.append("HTTP/1.1 ");
 				sb.append(code);
 				sb.append(' ');
 				sb.append(c.asString("status"));
