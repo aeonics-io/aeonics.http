@@ -302,6 +302,17 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			}
 			
 			/**
+			 * {@inheritDoc}
+			 * <p>It is the url of the route the endpoint matches with.</p>
+			 */
+			@Override
+			public String url()
+			{
+				Route r = route;
+				return r == null ? null : r.url;
+			}
+			
+			/**
 			 * The url, the pattern that matches it and extracts its path parameters (null for a url without any),
 			 * and the names of the path parameters in order
 			 */
@@ -319,8 +330,14 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 				}
 			}
 			
+			/**
+			 * The route of the url, null until a url is set
+			 */
 			private volatile Route route = null;
 			
+			/**
+			 * A valid path parameter name
+			 */
 			private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_]+");
 			
 			/**
