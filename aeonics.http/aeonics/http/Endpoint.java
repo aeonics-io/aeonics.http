@@ -515,7 +515,7 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			 * <li>post: decoded key-value pair body parameters</li>
 			 * <li>files: the key-value pair uploaded files with the parameter name as key and the following value
 			 * 		<ul>
-			 * 		<li>name: the uploaded file name</li>
+			 * 		<li>name: the uploaded file name, without any path</li>
 			 * 		<li>mime: the uploaded file mime type</li>
 			 * 		<li>content: the uploaded file content</li>
 			 * 		</ul>
