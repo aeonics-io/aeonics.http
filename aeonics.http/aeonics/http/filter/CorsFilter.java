@@ -28,32 +28,28 @@ public class CorsFilter extends Filter
 			if( valueOf("credentials").asBool() )
 				headers.put("Access-Control-Allow-Credentials", "true");
 			
-			if( request.content().asString("method").equals("OPTIONS") )
+			// a preflight is an OPTIONS request that names the method of the request to come (Fetch standard,
+			// CORS-preflight request): any other OPTIONS request is answered as any other request
+			String method = request.content().get("headers").asString("access-control-request-method");
+			if( request.content().asString("method").equals("OPTIONS") && !method.isBlank() )
 			{
 				// Access-Control-Allow-Methods
 				String acam = valueOf("methods").asString();
 				if( !acam.isBlank() )
-				{
-					String method = request.content().get("headers").asString("access-control-request-method");
-					
-					if( acam.equals("*") ) headers.put("Access-Control-Allow-Methods", method);
-					else headers.put("Access-Control-Allow-Methods", acam);
-				}
+					headers.put("Access-Control-Allow-Methods", acam.equals("*") ? method : acam);
 				
 				// Access-Control-Max-Age: how long the browser may reuse this preflight answer
 				long maxAge = valueOf("maxage").asLong();
 				if( maxAge > 0 )
 					headers.put("Access-Control-Max-Age", String.valueOf(maxAge));
 				
-				// Access-Control-Allow-Headers
+				// Access-Control-Allow-Headers: the configured list, or the requested headers if any
 				String acah = valueOf("headers").asString();
-				if( !acah.isBlank() )
-				{
-					String header = request.content().get("headers").asString("access-control-request-headers");
-					
-					if( acah.equals("*") ) headers.put("Access-Control-Allow-Headers", header);
-					else headers.put("Access-Control-Allow-Headers", acah);
-				}
+				String requested = request.content().get("headers").asString("access-control-request-headers");
+				if( !acah.isBlank() && !acah.equals("*") )
+					headers.put("Access-Control-Allow-Headers", acah);
+				else if( acah.equals("*") && !requested.isBlank() )
+					headers.put("Access-Control-Allow-Headers", requested);
 			}
 
 			return null;
