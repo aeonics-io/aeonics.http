@@ -917,7 +917,7 @@ public class Http1 implements HttpProtocol
 			if( filename != null )
 			{
 				request.get("files").put(name, Data.map()
-					.put("name", filename)
+					.put("name", fileName(filename))
 					.put("mime", mime == null ? "application/octet-stream" : mime)
 					.put("content", new String(data, i, end - i, StandardCharsets.ISO_8859_1))
 				);
@@ -1024,6 +1024,26 @@ public class Http1 implements HttpProtocol
 	{
 		int semicolon = value.indexOf(';');
 		return (semicolon < 0 ? value : value.substring(0, semicolon)).strip().toLowerCase(Locale.ROOT);
+	}
+	
+	/**
+	 * Returns the name of a file part as endpoints receive it: the last segment of the file name the client sent,
+	 * after its last {@code /} or {@code \}, as the path information of a file name is not to be used (RFC 7578
+	 * sec. 4.2). An empty file name, sent for a file input left empty, stays empty.
+	 * @param filename the file name the client sent
+	 * @return the name of the file
+	 * @throws HttpParseException if the file name holds a control or format character (bidirectional override,
+	 * zero-width character), which no valid path holds, or if its last segment is empty, {@code .} or {@code ..}
+	 */
+	private static String fileName(String filename) throws HttpParseException
+	{
+		if( filename.isEmpty() ) return filename;
+		if( filename.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT) )
+			throw new HttpParseException("Control or format character in a multipart file name");
+		String last = filename.substring(Math.max(filename.lastIndexOf('/'), filename.lastIndexOf('\\')) + 1);
+		if( last.isEmpty() || last.equals(".") || last.equals("..") )
+			throw new HttpParseException("Multipart file name without a file");
+		return last;
 	}
 	
 	/**
