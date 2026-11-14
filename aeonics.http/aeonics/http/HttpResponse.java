@@ -141,23 +141,24 @@ public class HttpResponse extends Destination
 	}
 	
 	/**
-	 * Returns the charset a body of this media type is sent in. A text type ({@code text/*}, JSON, JavaScript, XML,
-	 * or a {@code +json} or {@code +xml} type) is sent in the charset its {@code charset} parameter names, UTF-8 when
-	 * there is none or it is not supported. Any other body is raw octets, one char per octet (ISO-8859-1).
+	 * Returns the charset a body of this media type is sent in: the charset its {@code charset} parameter names,
+	 * whatever the type, when it is supported. Otherwise a text type ({@code text/*}, JSON, JavaScript, XML, or a
+	 * {@code +json} or {@code +xml} type) is sent in UTF-8, and any other body is raw octets, one char per octet
+	 * (ISO-8859-1).
 	 * @param mime the media type, with its parameters
 	 * @return the charset of the body
 	 */
 	public static Charset charset(String mime)
 	{
-		if( !isText(mime) ) return StandardCharsets.ISO_8859_1;
 		String name = parameter(mime, "charset");
-		if( !supported(name) ) return StandardCharsets.UTF_8;
-		return Charset.forName(name);
+		if( supported(name) ) return Charset.forName(name);
+		return isText(mime) ? StandardCharsets.UTF_8 : StandardCharsets.ISO_8859_1;
 	}
 	
 	/**
-	 * Returns the octets sent for a body of this media type. A text body declared in a charset other than UTF-8 is
-	 * encoded in it. Otherwise a body holding a char above U+00FF is text and is encoded in UTF-8, and any other body
+	 * Returns the octets sent for a body of this media type. A body declared in a charset other than UTF-8 is
+	 * encoded in it, whatever its type: the endpoint knows what its characters mean. Otherwise a body holding a char
+	 * above U+00FF is characters, which no octet holds, and is encoded in UTF-8 so that none is lost; any other body
 	 * is already octets, one char per octet (file content read as ISO-8859-1), and is sent as is, never encoded twice.
 	 * @param body the body
 	 * @param mime the media type, with its parameters
@@ -165,9 +166,9 @@ public class HttpResponse extends Destination
 	 */
 	public static byte[] bytes(String body, String mime)
 	{
-		Charset charset = charset(mime);
-		if( charset.equals(StandardCharsets.UTF_8) && !hasWideChar(body) ) return body.getBytes(StandardCharsets.ISO_8859_1);
-		return body.getBytes(charset);
+		String name = parameter(mime, "charset");
+		if( supported(name) && !Charset.forName(name).equals(StandardCharsets.UTF_8) ) return body.getBytes(Charset.forName(name));
+		return body.getBytes(hasWideChar(body) ? StandardCharsets.UTF_8 : StandardCharsets.ISO_8859_1);
 	}
 	
 	/**
