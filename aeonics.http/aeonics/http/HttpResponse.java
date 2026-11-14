@@ -186,9 +186,9 @@ public class HttpResponse extends Destination
 	/**
 	 * Returns the Content-Type to send for a body of this media type. A type that is not text is returned as
 	 * declared: it gets no charset it did not declare, and the charset it declares is the endpoint's, sent as is even
-	 * when it is not supported or does not describe the octets. A text type declared in a charset other than UTF-8 keeps it.
-	 * Otherwise a text type says {@code charset=UTF-8} when the octets sent are UTF-8 text (encoded from chars, or
-	 * already UTF-8 octets), and names no charset when they are other octets, whose encoding is unknown.
+	 * when it is not supported or does not describe the octets. A text type declared in a charset other than UTF-8
+	 * keeps it. Otherwise a text type says {@code charset=UTF-8} when the octets sent are UTF-8 text (encoded from
+	 * chars, or already UTF-8 octets), and names no charset when they are other octets, whose encoding is unknown.
 	 * @param mime the media type, with its parameters
 	 * @param body the body
 	 * @return the Content-Type value
