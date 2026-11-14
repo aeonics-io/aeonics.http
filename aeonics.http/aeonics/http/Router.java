@@ -34,7 +34,8 @@ public class Router extends Action
 		/**
 		 * Matches the virtual host against the host name of the Host header (RFC 9110 sec. 7.2):
 		 * the port is not part of it and host names compare case-insensitively (RFC 3986 sec. 3.2.2).
-		 * Host words are delimited by <code>.</code>.
+		 * Host words are delimited by <code>.</code>. The match is otherwise literal: an IPv6 address matches only
+		 * in the same written form.
 		 * @param host the Host header value
 		 * @return true if the host name matches the virtual host
 		 */
@@ -347,7 +348,7 @@ public class Router extends Action
 			.description("Routes the HTTP request to the proper related endpoint.")
 			.add(new Parameter("host")
 				.summary("Virtual Host")
-				.description("A wildcard filter to match the requested host: a host name (words delimited by '.') or a bracketed IPv6 address, without a port. The port of the request is ignored and the comparison is case-insensitive. Use this parameter to apply virtual host routing. Default: '#'.")
+				.description("A wildcard filter to match the requested host: a host name (words delimited by '.') or a bracketed IPv6 address, without a port. The port of the request is ignored and the comparison is case-insensitive, otherwise literal: an IPv6 address matches only as written, so write it in the canonical compressed form clients send (RFC 5952, such as '[2001:db8::1]'). Use this parameter to apply virtual host routing. Default: '#'.")
 				.format(Parameter.Format.TEXT)
 				.rule(HttpResponse::isHostPattern)
 				.optional(true)
