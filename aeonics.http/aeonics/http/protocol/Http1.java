@@ -1057,6 +1057,7 @@ public class Http1 implements HttpProtocol
 	/**
 	 * Returns a parameter of a header value (RFC 9110 sec. 5.6.6): the parameters follow the first {@code ;},
 	 * their names are case-insensitive and their values are a token or a quoted string, which may hold a {@code ;}.
+	 * A value that is not quoted and is not a token makes the header malformed, wherever it stands in the header.
 	 * @param value the header value
 	 * @param name the parameter name
 	 * @return the first value of the parameter, unquoted, or null if it is absent
@@ -1080,6 +1081,7 @@ public class Http1 implements HttpProtocol
 	 */
 	private static String parameter(String value, String name, boolean form) throws HttpParseException
 	{
+		String found = null;
 		int i = value.indexOf(';');
 		while( i >= 0 && i < value.length() )
 		{
@@ -1117,11 +1119,15 @@ public class Http1 implements HttpProtocol
 				int semicolon = value.indexOf(';', i);
 				v = value.substring(i, semicolon < 0 ? value.length() : semicolon).strip();
 				i = semicolon < 0 ? value.length() : semicolon;
+				// a value that is not quoted is a token (RFC 9110 sec. 5.6.6)
+				if( !isToken(v) )
+					throw new HttpParseException("Malformed header parameter");
 			}
 			
-			if( key.equalsIgnoreCase(name) ) return v;
+			// every parameter is read, so that a malformed one is refused wherever it stands
+			if( found == null && key.equalsIgnoreCase(name) ) found = v;
 		}
-		return null;
+		return found;
 	}
 	
 	/**
