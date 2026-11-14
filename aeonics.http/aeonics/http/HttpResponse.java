@@ -141,18 +141,29 @@ public class HttpResponse extends Destination
 	}
 	
 	/**
-	 * Returns the charset a body of this media type is sent in: the charset its {@code charset} parameter names,
+	 * Returns the charset declared or assumed for a media type: the charset its {@code charset} parameter names,
 	 * whatever the type, when it is supported. Otherwise a text type ({@code text/*}, JSON, JavaScript, XML, or a
-	 * {@code +json} or {@code +xml} type) is sent in UTF-8, and any other body is raw octets, one char per octet
+	 * {@code +json} or {@code +xml} type) is assumed to be UTF-8, and any other type raw octets, one char per octet
 	 * (ISO-8859-1).
 	 * @param mime the media type, with its parameters
-	 * @return the charset of the body
+	 * @return the charset of the type
 	 */
-	public static Charset charset(String mime)
+	private static Charset charset(String mime)
+	{
+		Charset declared = declared(mime);
+		if( declared != null ) return declared;
+		return isText(mime) ? StandardCharsets.UTF_8 : StandardCharsets.ISO_8859_1;
+	}
+	
+	/**
+	 * Returns the charset the {@code charset} parameter of a media type names, if it is supported
+	 * @param mime the media type, with its parameters
+	 * @return the declared charset, or null if none is declared or it is not supported
+	 */
+	private static Charset declared(String mime)
 	{
 		String name = parameter(mime, "charset");
-		if( supported(name) ) return Charset.forName(name);
-		return isText(mime) ? StandardCharsets.UTF_8 : StandardCharsets.ISO_8859_1;
+		return supported(name) ? Charset.forName(name) : null;
 	}
 	
 	/**
@@ -166,16 +177,16 @@ public class HttpResponse extends Destination
 	 */
 	public static byte[] bytes(String body, String mime)
 	{
-		String name = parameter(mime, "charset");
-		if( supported(name) && !Charset.forName(name).equals(StandardCharsets.UTF_8) ) return body.getBytes(Charset.forName(name));
+		Charset declared = declared(mime);
+		if( declared != null && !declared.equals(StandardCharsets.UTF_8) ) return body.getBytes(declared);
 		return body.getBytes(hasWideChar(body) ? StandardCharsets.UTF_8 : StandardCharsets.ISO_8859_1);
 	}
 	
 	/**
-	 * Returns the Content-Type to send for a body of this media type: it names the charset of the octets sent. A text
-	 * type declared in a charset other than UTF-8 keeps it. Otherwise it says {@code charset=UTF-8} when the octets
-	 * sent are UTF-8 text (encoded from chars, or already UTF-8 octets), and names no charset when they are other
-	 * octets, whose encoding is unknown.
+	 * Returns the Content-Type to send for a body of this media type. A type that is not text is returned as
+	 * declared: it gets no charset it did not declare. A text type declared in a charset other than UTF-8 keeps it.
+	 * Otherwise a text type says {@code charset=UTF-8} when the octets sent are UTF-8 text (encoded from chars, or
+	 * already UTF-8 octets), and names no charset when they are other octets, whose encoding is unknown.
 	 * @param mime the media type, with its parameters
 	 * @param body the body
 	 * @return the Content-Type value
