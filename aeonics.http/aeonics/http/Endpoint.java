@@ -808,6 +808,31 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			}
 
 			/**
+			 * {@inheritDoc}
+			 * <p>The URL prefix of the files, null to serve them from the root. It is written in its normalized form:
+			 * it starts with {@code /} and holds no empty, {@code .} or {@code ..} segment, a trailing {@code /} aside.</p>
+			 * @throws IllegalArgumentException if the prefix is not in its normalized form, the prefix is not changed then
+			 */
+			@Override
+			public <T extends Endpoint.Type> T url(String value)
+			{
+				if( value != null )
+				{
+					if( !value.startsWith("/") )
+						throw new IllegalArgumentException("Invalid url prefix " + value + ": it must start with /");
+					String[] segments = value.substring(1).split("/", -1);
+					for( int i = 0; i < segments.length; i++ )
+					{
+						if( segments[i].equals(".") || segments[i].equals("..") )
+							throw new IllegalArgumentException("Invalid url prefix " + value + ": it holds a . or .. segment");
+						if( segments[i].isEmpty() && i < segments.length - 1 )
+							throw new IllegalArgumentException("Invalid url prefix " + value + ": it holds an empty segment");
+					}
+				}
+				return super.url(value);
+			}
+
+			/**
 			 * Returns the storage entry of a URL, or null if the URL is outside the URL prefix of this endpoint
 			 * or the entry is outside the storage path. The URL is normalized first and the URL prefix ends at a
 			 * segment boundary. A URL ending with {@code /} designates its {@code index.html}, the bare prefix
