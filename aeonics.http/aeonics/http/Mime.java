@@ -1,6 +1,7 @@
 package aeonics.http;
 
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -11,7 +12,8 @@ public class Mime
 	private Mime() { /* no instance */ }
 	
 	/**
-	 * Returns the mime type guess based on the file extension.
+	 * Returns the mime type guess based on the file extension, whatever its letter case. A name without a dot has no
+	 * extension.
 	 * @param path the path or file name
 	 * @return the mime type or <code>application/octet-stream</code> if unknown
 	 */
@@ -19,8 +21,11 @@ public class Mime
 	{
 		if( path == null || path.isBlank() ) return "application/octet-stream";
 		
-		int i = path.lastIndexOf('.');
-		String mime = mimes.get(path.substring(i < 0 ? 0 : i+1));
+		// a name without a dot in its last segment has no extension
+		String name = path.substring(path.lastIndexOf('/') + 1);
+		int i = name.lastIndexOf('.');
+		if( i < 0 ) return "application/octet-stream";
+		String mime = mimes.get(name.substring(i+1).toLowerCase(Locale.ROOT));
 		if( mime == null ) return "application/octet-stream";
 		return mime;
 	}
@@ -36,16 +41,22 @@ public class Mime
 	
 	static
 	{
+		// web fonts and WebAssembly (RFC 8081, WebAssembly Web API)
+		set("font/otf","otf");
+		set("font/ttf","ttf");
+		set("font/woff","woff");
+		set("font/woff2","woff2");
+		set("application/wasm","wasm");
 		set("application/andrew-inset","ez");
 		set("application/atom+xml","atom");
 		set("application/atomcat+xml","atomcat");
 		set("application/atomsvc+xml","atomsvc");
 		set("application/ccxml+xml","ccxml");
 		set("application/davmount+xml","davmount");
-		set("application/ecmascript","ecma");
+		set("text/javascript","ecma");
 		set("application/font-tdpfr","pfr");
 		set("application/hyperstudio","stk");
-		set("application/javascript","js");
+		set("text/javascript","js","mjs");
 		set("application/json","json");
 		set("application/lost+xml","lostxml");
 		set("application/mac-binhex40","hqx");
@@ -284,7 +295,6 @@ public class Mime
 		set("application/vnd.oasis.opendocument.chart","odc");
 		set("application/vnd.oasis.opendocument.chart-template","otc");
 		set("application/vnd.oasis.opendocument.formula","odf");
-		set("application/vnd.oasis.opendocument.formula-template","otf");
 		set("application/vnd.oasis.opendocument.graphics","odg");
 		set("application/vnd.oasis.opendocument.graphics-template","otg");
 		set("application/vnd.oasis.opendocument.image","odi");
@@ -461,7 +471,7 @@ public class Mime
 		set("image/jpeg","jpeg","jpg","jpe");
 		set("image/png","png");
 		set("image/prs.btif","btif");
-		set("image/svg+xml","svg","svgz");
+		set("image/svg+xml","svg");
 		set("image/tiff","tiff","tif");
 		set("image/vnd.adobe.photoshop","psd");
 		set("image/vnd.djvu","djvu","djv");
