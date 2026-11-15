@@ -105,7 +105,7 @@ public class HttpResponse extends Destination
 					else throw e;
 				}
 				
-				if( header(h, "Connection").equalsIgnoreCase("close") )
+				if( hasToken(header(h, "Connection"), "close") )
 					message.connection().close();
 				else
 				{
@@ -281,18 +281,32 @@ public class HttpResponse extends Destination
 	}
 	
 	/**
-	 * Returns whether the connection of a request persists after its response (RFC 9112 sec. 9.3): an HTTP/1.0
-	 * connection persists only when the request lists {@code keep-alive} in its {@code Connection} header
+	 * Returns whether the connection of a request persists after its response (RFC 9112 sec. 9.3): not when the
+	 * request lists {@code close} in its {@code Connection} header; otherwise an HTTP/1.1 connection persists, and an
+	 * HTTP/1.0 one only when the request lists {@code keep-alive}
 	 * @param request the request content
 	 * @return false if the connection is to be closed after the response
 	 */
 	public static boolean persistent(Data request)
 	{
+		String connection = request.isMap("headers") ? request.get("headers").asString("connection") : "";
+		if( hasToken(connection, "close") ) return false;
 		// a request without a version is not read from a client: it is not an HTTP/1.0 one
 		double version = request.asDouble("version");
 		if( version == 0 || version >= 1.1 ) return true;
-		for( String token : request.get("headers").asString("connection").split(",") )
-			if( token.strip().equalsIgnoreCase("keep-alive") ) return true;
+		return hasToken(connection, "keep-alive");
+	}
+	
+	/**
+	 * Checks whether a comma-separated header value lists a token, whatever its case
+	 * @param value the header value
+	 * @param token the token
+	 * @return true if the value lists the token
+	 */
+	public static boolean hasToken(String value, String token)
+	{
+		for( String t : value.split(",") )
+			if( t.strip().equalsIgnoreCase(token) ) return true;
 		return false;
 	}
 	
