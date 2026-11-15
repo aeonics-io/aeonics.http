@@ -60,7 +60,8 @@ public class HttpResponse extends Destination
 				sb.append("HTTP/1.1 ");
 				sb.append(code);
 				sb.append(' ');
-				sb.append(c.asString("status"));
+				// Sanitize the status text (remove CR/LF to prevent response splitting)
+				sb.append(c.asString("status").replace("\r", "").replace("\n", ""));
 				sb.append("\r\n");
 				
 				// HEADERS
