@@ -96,8 +96,10 @@ public class Router extends Action
 			Data h = r.content().get("headers");
 			// a header set by an endpoint or a filter is found whatever the case of its name
 			if( HttpResponse.header(h, "Date").isEmpty() ) h.put("Date", getDate());
-			// an upgrade that does not happen ends the connection: neither end assumes anything more from it
-			if( !request.content().get("headers").isEmpty("upgrade") && r.content().asInt("code") != 101 )
+			// an upgrade that does not happen ends the connection: neither end assumes anything more from it,
+			// and so does a request that does not keep its connection alive
+			if( (!request.content().get("headers").isEmpty("upgrade") && r.content().asInt("code") != 101)
+				|| !HttpResponse.persistent(request.content()) )
 			{
 				HttpResponse.removeHeader(h, "Connection");
 				h.put("Connection", "close");

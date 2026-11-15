@@ -1012,6 +1012,11 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 					!headers.containsKey("connection") || !headers.asString("connection").toLowerCase().contains("upgrade") )
 					return null;
 				
+				// RFC 6455 sec. 4.1: the upgrade is an HTTP/1.1 request at least
+				double http = request.content().asDouble("version");
+				if( http != 0 && http < 1.1 )
+					throw new HttpException(400, "Websocket upgrade requires HTTP/1.1");
+				
 				// RFC 6455 sec. 4.4 and RFC 9110 sec. 15.5.22: a refused version names the version and the protocol to use
 				if( !headers.containsKey("sec-websocket-version") || !headers.asString("sec-websocket-version").equals("13") )
 					return Data.map().put("isHttpResponse", true).put("code", 426)

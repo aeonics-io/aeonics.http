@@ -102,8 +102,8 @@ public class HttpServer extends Origin
 				try
 				{
 					m.connection().write(answer);
-					// a refused upgrade ends the connection: neither end assumes anything more from it
-					if( upgrade(m) ) m.connection().close();
+					// a refused upgrade, or a connection the request does not keep alive, ends here
+					if( closes(m) ) m.connection().close();
 					else protocol.responded(m);
 				}
 				catch(Throwable failed)
@@ -133,27 +133,30 @@ public class HttpServer extends Origin
 		
 		/**
 		 * Returns the answer to a refused request: 401 when it carries no credentials, so the client may authenticate,
-		 * 403 when its credentials are not enough. A refused upgrade closes the connection
+		 * 403 when its credentials are not enough. A refused upgrade, or a request that does not keep its connection
+		 * alive, closes the connection
 		 * @param request the refused request
 		 * @return the answer, status line and headers
 		 */
 		private static String refusal(Message request)
 		{
 			boolean authenticated = request.content().isMap("headers") && request.content().get("headers").containsKey("authorization");
-			String close = upgrade(request) ? "Connection: close\r\n" : "";
+			String close = closes(request) ? "Connection: close\r\n" : "";
 			if( !authenticated )
 				return "HTTP/1.1 401 " + HttpResponse.reason(401) + "\r\nWWW-Authenticate: Bearer scope=\"topic http\"\r\n" + close + "Content-Length: 0\r\n\r\n";
 			return "HTTP/1.1 403 " + HttpResponse.reason(403) + "\r\n" + close + "Content-Length: 0\r\n\r\n";
 		}
 		
 		/**
-		 * Returns whether the request asks for a protocol upgrade
+		 * Returns whether the connection is closed after a refusal: the request asks for a protocol upgrade, or does
+		 * not keep its connection alive
 		 * @param request the request
-		 * @return true if the request carries an Upgrade header
+		 * @return true if the connection is closed after the refusal
 		 */
-		private static boolean upgrade(Message request)
+		private static boolean closes(Message request)
 		{
-			return request.content().isMap("headers") && !request.content().get("headers").isEmpty("upgrade");
+			boolean upgrade = request.content().isMap("headers") && !request.content().get("headers").isEmpty("upgrade");
+			return upgrade || !HttpResponse.persistent(request.content());
 		}
 		
 		/**
