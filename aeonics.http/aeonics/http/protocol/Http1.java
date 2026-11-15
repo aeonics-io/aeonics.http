@@ -1,14 +1,18 @@
 package aeonics.http.protocol;
 
 import java.io.ByteArrayOutputStream;
+import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
@@ -17,9 +21,11 @@ import aeonics.data.Data;
 import aeonics.entity.Message;
 import aeonics.http.HttpResponse;
 import aeonics.http.HttpServer;
+import aeonics.manager.Executor;
 import aeonics.manager.Logger;
 import aeonics.manager.Manager;
 import aeonics.manager.Network;
+import aeonics.manager.Timeout;
 import aeonics.util.Callback;
 import aeonics.util.Json;
 import aeonics.util.StringUtils;
@@ -55,6 +61,18 @@ public class Http1 implements HttpProtocol
 	private final Object pausing = new Object();
 	
 	/**
+	 * The time a request has to arrive whole, from its first octet: a client that trickles it does not hold its
+	 * connection and its request buffer longer than that
+	 */
+	private static final long REQUEST_TIME = 30_000;
+	
+	/**
+	 * When the first octet of the request being read arrived, 0 when no request is being read (none started yet,
+	 * or the last one is dispatched), -1 once the request is past its time: it is answered 408, never dispatched
+	 */
+	private final AtomicLong started = new AtomicLong(0);
+	
+	/**
 	 * The bytes read after the request being processed, processed once it is answered
 	 */
 	private volatile byte[] pending = null;
@@ -65,6 +83,58 @@ public class Http1 implements HttpProtocol
 		HttpProtocol.watch(this);
 		
 		this.connection.onReady().then((_null, c) -> read());
+		timed.add(new WeakReference<Http1>(this));
+	}
+	
+	/**
+	 * The HTTP/1 connections whose requests are timed
+	 */
+	private static final Queue<WeakReference<Http1>> timed = new ConcurrentLinkedQueue<WeakReference<Http1>>();
+	
+	/**
+	 * One tracker for the requests of every HTTP/1 connection: a request past its time is answered 408 and its
+	 * connection closed. It is watched once by the Timeout manager.
+	 */
+	public static final Timeout.Tracker<Void> deadlines = new Timeout.Tracker<Void>("HTTP/1 request deadline")
+	{
+		public long delay() { return sweep(); }
+	};
+	
+	/**
+	 * Claims the requests past their time and has them answered 408 by the executor, never on the calling thread,
+	 * whose writes could wait on a peer that does not read; forgets the closed and collected connections
+	 * @return the milliseconds until the next request may be past its time
+	 */
+	private static long sweep()
+	{
+		long now = System.currentTimeMillis();
+		long shortest = REQUEST_TIME;
+		for( Iterator<WeakReference<Http1>> i = timed.iterator(); i.hasNext(); )
+		{
+			// a failure on one connection must not drop the one tracker of every connection
+			try
+			{
+				Http1 http = i.next().get();
+				if( http == null || !http.connection.active() ) { i.remove(); continue; }
+				long first = http.started.get();
+				if( first <= 0 ) continue;
+				long left = first + REQUEST_TIME - now;
+				if( left > 0 ) shortest = Math.min(shortest, left);
+				else if( http.started.compareAndSet(first, -1) ) Manager.of(Executor.class).normal(http::expire);
+			}
+			catch(Exception e) { Manager.of(Logger.class).fine(Http1.class, e); }
+		}
+		return Math.max(10, shortest);
+	}
+	
+	/**
+	 * Answers a request past its time (RFC 9110 sec. 15.5.9) and closes the connection
+	 */
+	private void expire()
+	{
+		try { connection.write("HTTP/1.1 408 " + HttpResponse.reason(408) + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); }
+		catch(Exception x) { /* ignore */ }
+		try { connection.close(); } catch(Exception x) { /* ignore */ }
 	}
 	
 	/**
@@ -100,6 +170,8 @@ public class Http1 implements HttpProtocol
 				byte[] data = pending;
 				pending = null;
 				if( data == null ) data = c.next();
+				// the first octet of a request starts its time
+				if( data != null ) started.compareAndSet(0, System.currentTimeMillis());
 				
 				reading: for( ; data != null; data = c.next() )
 				{
@@ -114,6 +186,14 @@ public class Http1 implements HttpProtocol
 							// requests is held back by the transport instead of filling the memory
 							data = parseState.remaining;
 							if( data != null && data.length > 0 ) pending = data;
+							// the request is taken from the clock: one past its time is claimed by the sweep, answered 408, never dispatched
+							long first = started.get();
+							if( first <= 0 || !started.compareAndSet(first, 0) )
+							{
+								parseState.reset();
+								pending = null;
+								return;
+							}
 							synchronized(pausing)
 							{
 								waiting.set(true);
