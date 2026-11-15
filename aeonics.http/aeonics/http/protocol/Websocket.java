@@ -256,13 +256,35 @@ public class Websocket implements HttpProtocol
 			return false;
 	}
 	
+	/**
+	 * Checks whether a status code may be sent in a CLOSE frame (RFC 6455 sec. 7.4): a defined code other than the
+	 * ones reserved for local use (1005, 1006, 1015), a code registered with IANA, or a private code
+	 * @param code the status code
+	 * @return true if the code may be sent
+	 */
+	private static boolean isCloseCode(int code)
+	{
+		return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
+	}
+	
 	private void _2_processFrame(final int FIN, final int OPCODE, final byte[] frame, final State state) throws WebsocketParseException
 	{
 		switch(OPCODE)
 		{
 			case 8: // CLOSE
-				send(frame, OP_CLOSE);
-				try { this.connection.close(); } catch(Exception e) { /* ignore */ }
+				// RFC 6455 sec. 5.5.1 and 7.4: a body starts with a status code of two octets, the answer repeats it
+				if( frame.length == 0 )
+				{
+					send(null, OP_CLOSE);
+					try { this.connection.close(); } catch(Exception e) { /* ignore */ }
+				}
+				else
+				{
+					int code = frame.length < 2 ? 0 : ((frame[0] & 0xFF) << 8) | (frame[1] & 0xFF);
+					if( !isCloseCode(code) )
+						throw new WebsocketParseException("Invalid close status code", 1002);
+					close(code);
+				}
 				break;
 			case 9: // PING
 				send(frame, OP_PONG);
