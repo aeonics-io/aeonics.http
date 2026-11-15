@@ -106,7 +106,7 @@ public class Websocket implements HttpProtocol
 		final byte[] header = new byte[14];
 		int headerSize = 0;
 		
-		/** whether the header of the current frame is read, then its fields */
+		/** whether the header of the current frame is read; its fields follow */
 		boolean inFrame = false;
 		int FIN = 0;
 		int FRAME_OPCODE = 0;
@@ -152,7 +152,8 @@ public class Websocket implements HttpProtocol
 	/**
 	 * Attempts to parse the input request
 	 * @param data some fragment of data, it may be a partial request fragment, or null to go on with the data
-	 * received before
+	 * received before. A new fragment replaces what is left of the previous one: call with null until it returns
+	 * null before passing the next one
 	 * @param state the current parsing state
 	 * @return a populated message if the request is complete, or null if more data is needed
 	 * @throws WebsocketParseException if an invalid request is encountered
@@ -170,14 +171,14 @@ public class Websocket implements HttpProtocol
 			do
 			{
 				// nothing is processed once the connection is closed, by a CLOSE frame or an error
-				if( !connection.active() ) return null;
-				if( !state.inFrame && !_1_readHeader(state) ) return null;
-				if( !_2_readPayload(state) ) return null;
+				if( !connection.active() ) return released(state);
+				if( !state.inFrame && !_1_readHeader(state) ) return released(state);
+				if( !_2_readPayload(state) ) return released(state);
 				
 				state.inFrame = false;
 				if( state.FRAME_OPCODE >= OP_CLOSE )
 				{
-					_3_processControl(state.FRAME_OPCODE, Arrays.copyOf(state.control, state.controlSize));
+					_3_processControl(state.FRAME_OPCODE, state.control);
 					state.control = null;
 				}
 				else if( state.FIN == 1 )
@@ -195,7 +196,22 @@ public class Websocket implements HttpProtocol
 		{
 			Manager.of(Logger.class).finest(Websocket.class, w.getMessage());
 			close(w.status());
+			// nothing more is read from the connection: nothing is kept for it
+			state.reset();
+			state.control = null;
+			state.pending = null;
 		}
+		return null;
+	}
+	
+	/**
+	 * Lets go of the octets received once they are all read, so that an idle connection holds no received data
+	 * @param state the internal state
+	 * @return null
+	 */
+	private static Message released(final State state)
+	{
+		if( state.pending != null && state.position >= state.pending.length ) state.pending = null;
 		return null;
 	}
 	
@@ -287,7 +303,7 @@ public class Websocket implements HttpProtocol
 		if( (OPCODE == OP_TEXT || OPCODE == OP_BINARY) && state.OPCODE != 0 )
 			throw new WebsocketParseException("New message inside a fragmented message", 1002);
 		
-		if( OPCODE < OP_CLOSE && PAYLOAD_LEN + state.payloadSize > MAX_BODY_SIZE )
+		if( OPCODE < OP_CLOSE && PAYLOAD_LEN > MAX_BODY_SIZE - state.payloadSize )
 			throw new WebsocketParseException("Request too large", 1009);
 		
 		state.remaining = PAYLOAD_LEN;
@@ -313,7 +329,8 @@ public class Websocket implements HttpProtocol
 	
 	/**
 	 * Reads the payload of the current frame from the pending octets, unmasked into the control frame or into the
-	 * data message, which grows with the octets that arrive, never beyond the end of the frame
+	 * data message, which grows by doubling with the octets that arrive: never beyond the end of the last frame of the
+	 * message, nor beyond the size limit of a message
 	 * @param state the internal state
 	 * @return true if the frame is complete, false if more octets are needed
 	 */
@@ -336,7 +353,7 @@ public class Websocket implements HttpProtocol
 			{
 				if( state.payload == null || state.payload.length < state.payloadSize + n )
 				{
-					long end = state.payloadSize + state.remaining;
+					long end = state.FIN == 1 ? state.payloadSize + state.remaining : MAX_BODY_SIZE;
 					long capacity = Math.max(state.payloadSize + n, state.payload == null ? 4096 : 2L * state.payload.length);
 					capacity = Math.min(capacity, end);
 					state.payload = state.payload == null ? new byte[(int) capacity] : Arrays.copyOf(state.payload, (int) capacity);
