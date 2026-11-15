@@ -53,23 +53,31 @@ public class HttpServer extends Origin
 			}
 			final boolean tls = server.isSecure();
 			
-			server.onAccept().then((connection, self) ->
-			{
-				HttpProtocol p = null;
-				if( connection.alpn().isEmpty() || connection.alpn().equals("http/1.1") || connection.alpn().equals("http/1.0") )
-					p = new Http1(connection);
-				
-				if( p == null )
-				{
-					try { connection.close(); } catch(Exception e) { /* ignore */ }
-					Manager.of(Logger.class).warning(HttpServer.class, "Unsupported protocol version: {}", connection.alpn());
-					return;
-				}
-				
-				p.onRequest().then((m, protocol) -> handle(m, protocol, tls));
-			});
+			server.onAccept().then((connection, self) -> accept(connection, tls));
 			
 			return server;
+		}
+		
+		/**
+		 * Hands an accepted connection to the protocol its client negotiated: HTTP/1, when none is negotiated or
+		 * HTTP/1.1 or HTTP/1.0 is. A connection whose protocol is not supported is closed.
+		 * @param connection the accepted connection
+		 * @param tls whether the connection is secure
+		 */
+		private void accept(Network.Connection connection, boolean tls)
+		{
+			HttpProtocol p = null;
+			if( connection.alpn().isEmpty() || connection.alpn().equals("http/1.1") || connection.alpn().equals("http/1.0") )
+				p = new Http1(connection);
+			
+			if( p == null )
+			{
+				try { connection.close(); } catch(Exception e) { /* ignore */ }
+				Manager.of(Logger.class).warning(HttpServer.class, "Unsupported protocol version: {}", connection.alpn());
+				return;
+			}
+			
+			p.onRequest().then((m, protocol) -> handle(m, protocol, tls));
 		}
 		
 		/**
