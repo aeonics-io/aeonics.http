@@ -27,7 +27,9 @@ import aeonics.http.filter.HeadersFilter;
 import aeonics.http.filter.HttpsFilter;
 import aeonics.http.filter.OptionsMethodFilter;
 import aeonics.manager.Config;
+import aeonics.http.protocol.Http1;
 import aeonics.manager.Lifecycle;
+import aeonics.manager.Timeout;
 import aeonics.manager.Manager;
 import aeonics.template.Factory;
 import aeonics.template.Parameter;
@@ -127,6 +129,9 @@ public class Main extends Plugin
 	private boolean hasDefaultHttpSetup = false;
 	private void onRun()
 	{
+		// one tracker times the requests of every HTTP/1 connection
+		Manager.of(Timeout.class).watch(Http1.deadlines);
+		
 		new Endpoint.Rest() { }
 			.template()
 			.returns("This endpoint returns {\"success\": true}.")

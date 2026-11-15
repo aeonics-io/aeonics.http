@@ -7,8 +7,11 @@ import java.nio.charset.Charset;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.lang.ref.WeakReference;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
@@ -20,6 +23,7 @@ import aeonics.http.HttpServer;
 import aeonics.manager.Logger;
 import aeonics.manager.Manager;
 import aeonics.manager.Network;
+import aeonics.manager.Timeout;
 import aeonics.util.Callback;
 import aeonics.util.Json;
 import aeonics.util.StringUtils;
@@ -55,6 +59,18 @@ public class Http1 implements HttpProtocol
 	private final Object pausing = new Object();
 	
 	/**
+	 * The time a request has to arrive whole, from its first octet: a client that trickles it does not hold its
+	 * connection and its request buffer longer than that
+	 */
+	private static final long REQUEST_TIME = 30_000;
+	
+	/**
+	 * When the first octet of the request being read arrived, 0 when no request is being read (none started yet,
+	 * or the last one is dispatched)
+	 */
+	private final AtomicLong started = new AtomicLong(0);
+	
+	/**
 	 * The bytes read after the request being processed, processed once it is answered
 	 */
 	private volatile byte[] pending = null;
@@ -65,6 +81,64 @@ public class Http1 implements HttpProtocol
 		HttpProtocol.watch(this);
 		
 		this.connection.onReady().then((_null, c) -> read());
+		timed.add(new WeakReference<Http1>(this));
+	}
+	
+	/**
+	 * The HTTP/1 connections whose requests are timed
+	 */
+	private static final Queue<WeakReference<Http1>> timed = new ConcurrentLinkedQueue<WeakReference<Http1>>();
+	
+	/**
+	 * One tracker for the requests of every HTTP/1 connection: a request past its time is answered 408 and its
+	 * connection closed. It is watched once by the Timeout manager.
+	 */
+	public static final Timeout.Tracker<Void> deadlines = new Timeout.Tracker<Void>("HTTP/1 request deadline")
+	{
+		public long delay() { return sweep(); }
+	};
+	
+	/**
+	 * Expires the requests past their time, and forgets the closed connections
+	 * @return the milliseconds until the next request may be past its time
+	 */
+	private static long sweep()
+	{
+		long shortest = REQUEST_TIME;
+		for( WeakReference<Http1> w : timed )
+		{
+			Http1 http = w.get();
+			long left = http == null ? -1 : http.remaining();
+			if( left < 0 ) { timed.remove(w); continue; }
+			if( left == 0 ) http.expire();
+			else if( left < shortest ) shortest = left;
+		}
+		return Math.max(10, shortest);
+	}
+	
+	/**
+	 * Returns the time left to the request being read to arrive whole
+	 * @return the milliseconds left, 0 when the time is over, the full time when no request is being read, or -1 once
+	 * the connection is closed
+	 */
+	private long remaining()
+	{
+		if( !connection.active() ) return -1;
+		long first = started.get();
+		if( first == 0 ) return REQUEST_TIME;
+		return Math.max(0, first + REQUEST_TIME - System.currentTimeMillis());
+	}
+	
+	/**
+	 * Answers a request that did not arrive whole in time (RFC 9110 sec. 15.5.9) and closes the connection
+	 */
+	private void expire()
+	{
+		long first = started.get();
+		if( first == 0 || first + REQUEST_TIME > System.currentTimeMillis() || !started.compareAndSet(first, 0) ) return;
+		try { connection.write("HTTP/1.1 408 " + HttpResponse.reason(408) + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); }
+		catch(Exception x) { /* ignore */ }
+		try { connection.close(); } catch(Exception x) { /* ignore */ }
 	}
 	
 	/**
@@ -100,6 +174,8 @@ public class Http1 implements HttpProtocol
 				byte[] data = pending;
 				pending = null;
 				if( data == null ) data = c.next();
+				// the first octet of a request starts its time
+				if( data != null ) started.compareAndSet(0, System.currentTimeMillis());
 				
 				reading: for( ; data != null; data = c.next() )
 				{
@@ -119,6 +195,8 @@ public class Http1 implements HttpProtocol
 								waiting.set(true);
 								c.pause();
 							}
+							// a dispatched request is complete: its time is over, the next one starts with its first octet
+							started.set(0);
 							
 							// a handler is called as if asynchronously: it answers its own failures, only an Error reaches this loop.
 							// The response may be written before the handler returns: the loop checks again whether to go on
