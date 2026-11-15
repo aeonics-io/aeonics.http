@@ -968,6 +968,26 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			 */
 			private static final char[] filterWordDelimiters = new char[] { '.', '/' };
 			
+			/**
+			 * Returns the key a client message is published with. A key bound to the message content
+			 * ({@code ${context:name}}) reads the message as a JSON object, in UTF-8 text.
+			 * @param parameter the key parameter, which resolves the bindings
+			 * @param key the key requested, bindings included
+			 * @param message the client message
+			 * @return the key, or null if the key is bound to the content and the message is not a JSON object text
+			 */
+			private static String publishingKey(Parameter parameter, String key, Message message)
+			{
+				Data context = null;
+				if( key.contains("${context:") )
+				{
+					if( message.metadata().asBool("binary") ) return null;
+					context = Json.decode(new String(message.content().asString().getBytes(StandardCharsets.ISO_8859_1), StandardCharsets.UTF_8));
+					if( context == null || !context.isMap() ) return null;
+				}
+				return parameter.resolve(Data.of(key), context).asString();
+			}
+			
 			private Data upgradeResponse(Message request) throws Exception
 			{
 				Data headers = request.content().get("headers");
@@ -1038,10 +1058,18 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 					o.link("data", next, params.asString("input"));
 						
 					final String key = params.asString("key");
+					final Parameter keyParameter = parameters().get("key").b;
 					ws.onRequest().then((message, websocket) ->
 					{
 						message.user(user.id());
-						message.key(valueOf(key, message.content()).asString());
+						String k = publishingKey(keyParameter, key, message);
+						// a message the key cannot be read from breaks the protocol the client agreed to
+						if( k == null )
+						{
+							ws.close(1007);
+							return;
+						}
+						message.key(k);
 						o.produce(message, "data");
 					});
 					
@@ -1188,7 +1216,7 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 					.optional(true))
 				.add(new Parameter("key")
 					.summary("Key")
-					.description("The publishing key to publish messages.")
+					.description("The publishing key to publish messages. A key bound to the message content (${context:name}) reads each message as a JSON object: a message that is not one closes the connection (1007).")
 					.format(Parameter.Format.TEXT)
 					.optional(true)
 					.bindable(true)

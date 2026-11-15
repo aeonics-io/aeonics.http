@@ -13,7 +13,6 @@ import aeonics.manager.Network;
 import aeonics.manager.Timeout;
 import aeonics.manager.Timeout.Tracker;
 import aeonics.util.Callback;
-import aeonics.util.Json;
 
 public class Websocket implements HttpProtocol
 {
@@ -149,17 +148,15 @@ public class Websocket implements HttpProtocol
 				if( _1_parseFrame(state) )
 				{
 					byte[] payload = state.payload.toByteArray();
+					boolean binary = state.OPCODE == OP_BINARY;
 					state.reset();
 					
 					if( payload.length > 0 )
 					{
+						// the message is handed over as it arrived, one char per octet: its consumer decodes it
 						Message m = new Message("websocket");
-						
-						if( (payload[0] == '[' && payload[payload.length-1] == ']') || (payload[0] == '{' && payload[payload.length-1] == '}') )
-							m.content(Json.decode(new String(payload, StandardCharsets.ISO_8859_1)));
-						else
-							m.content(Data.of(new String(payload, StandardCharsets.ISO_8859_1)));
-						
+						m.content(Data.of(new String(payload, StandardCharsets.ISO_8859_1)));
+						m.metadata().put("binary", binary);
 						return m;
 					}
 				}
