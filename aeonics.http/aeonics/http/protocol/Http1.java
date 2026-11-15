@@ -67,6 +67,12 @@ public class Http1 implements HttpProtocol
 		this.connection.onReady().then((_null, c) -> read());
 	}
 	
+	/**
+	 * Returns whether octets read after the request being processed are held, to be processed once it is answered
+	 * @return true if octets are held
+	 */
+	public boolean holdsOctets() { return pending != null; }
+	
 	public void responded(Message response)
 	{
 		synchronized(pausing)

@@ -102,7 +102,9 @@ public class HttpServer extends Origin
 				try
 				{
 					m.connection().write(answer);
-					protocol.responded(m);
+					// a refused upgrade ends the connection: neither end assumes anything more from it
+					if( upgrade(m) ) m.connection().close();
+					else protocol.responded(m);
 				}
 				catch(Throwable failed)
 				{
@@ -131,16 +133,27 @@ public class HttpServer extends Origin
 		
 		/**
 		 * Returns the answer to a refused request: 401 when it carries no credentials, so the client may authenticate,
-		 * 403 when its credentials are not enough
+		 * 403 when its credentials are not enough. A refused upgrade closes the connection
 		 * @param request the refused request
 		 * @return the answer, status line and headers
 		 */
 		private static String refusal(Message request)
 		{
 			boolean authenticated = request.content().isMap("headers") && request.content().get("headers").containsKey("authorization");
+			String close = upgrade(request) ? "Connection: close\r\n" : "";
 			if( !authenticated )
-				return "HTTP/1.1 401 " + HttpResponse.reason(401) + "\r\nWWW-Authenticate: Bearer scope=\"topic http\"\r\nContent-Length: 0\r\n\r\n";
-			return "HTTP/1.1 403 " + HttpResponse.reason(403) + "\r\nContent-Length: 0\r\n\r\n";
+				return "HTTP/1.1 401 " + HttpResponse.reason(401) + "\r\nWWW-Authenticate: Bearer scope=\"topic http\"\r\n" + close + "Content-Length: 0\r\n\r\n";
+			return "HTTP/1.1 403 " + HttpResponse.reason(403) + "\r\n" + close + "Content-Length: 0\r\n\r\n";
+		}
+		
+		/**
+		 * Returns whether the request asks for a protocol upgrade
+		 * @param request the request
+		 * @return true if the request carries an Upgrade header
+		 */
+		private static boolean upgrade(Message request)
+		{
+			return request.content().isMap("headers") && !request.content().get("headers").isEmpty("upgrade");
 		}
 		
 		/**
