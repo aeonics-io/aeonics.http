@@ -128,20 +128,6 @@ public class Http1 implements HttpProtocol
 	}
 	
 	/**
-	 * Returns the time left to the request being read to arrive whole
-	 * @return the milliseconds left, 0 when the time is over, the full time when no request is being read, or -1 once
-	 * the connection is closed
-	 */
-	private long remaining()
-	{
-		if( !connection.active() ) return -1;
-		long first = started.get();
-		if( first == 0 ) return REQUEST_TIME;
-		if( first < 0 ) return 0;
-		return Math.max(0, first + REQUEST_TIME - System.currentTimeMillis());
-	}
-	
-	/**
 	 * Answers a request past its time (RFC 9110 sec. 15.5.9) and closes the connection
 	 */
 	private void expire()
