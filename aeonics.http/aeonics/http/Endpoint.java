@@ -993,6 +993,18 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			 */
 			private static final Pattern CONTENT_BINDING = Pattern.compile("\\$\\{context:(.+?)\\}");
 			
+			/**
+			 * Returns whether a channel of that name is among the channels
+			 * @param channels the channels of a step
+			 * @param name the channel name
+			 * @return true if a channel has that name
+			 */
+			private static boolean hasChannel(Iterable<Channel> channels, String name)
+			{
+				for( Channel c : channels ) if( c.name().equals(name) ) return true;
+				return false;
+			}
+			
 			private Data upgradeResponse(Message request) throws Exception
 			{
 				Data headers = request.content().get("headers");
@@ -1000,10 +1012,13 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 					!headers.containsKey("connection") || !headers.asString("connection").toLowerCase().contains("upgrade") )
 					return null;
 				
+				// RFC 6455 sec. 4.4 and RFC 9110 sec. 15.5.22: a refused version names the version and the protocol to use
 				if( !headers.containsKey("sec-websocket-version") || !headers.asString("sec-websocket-version").equals("13") )
-					throw new HttpException(426, "Unsupported Websocket Version");
+					return Data.map().put("isHttpResponse", true).put("code", 426)
+						.put("headers", Data.map().put("Sec-WebSocket-Version", "13").put("Upgrade", "websocket"))
+						.put("body", Data.map().put("error", Data.map().put("code", 426).put("message", "Unsupported Websocket Version")));
 				if( !headers.containsKey("sec-websocket-key") || !StringUtils.isBase64(headers.asString("sec-websocket-key")) )
-					throw new HttpException(426, "Invalid Websocket Key");
+					throw new HttpException(400, "Invalid Websocket Key");
 				
 				String key = headers.asString("sec-websocket-key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 				key = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-1")
@@ -1012,7 +1027,8 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 				return Data.map().put("isHttpResponse", true)
 					.put("code", 101)
 					.put("headers", Data.map()
-						.put("Upgrade", headers.get("upgrade"))
+						.put("Upgrade", "websocket")
+						.put("Connection", "Upgrade")
 						.put("Sec-Websocket-Accept", key)
 						);
 			}
@@ -1041,7 +1057,7 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 				if( beforeHandler != null ) beforeHandler.accept(params, user);
 				
 				Data response = upgradeResponse(request);
-				if( response == null ) return null;
+				if( response == null || response.asInt("code") != 101 ) return response;
 				
 				// every check is done before the websocket takes the connection over: a refused upgrade leaves it to HTTP
 				Step.Type next = null;
@@ -1049,12 +1065,16 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 				{
 					next = Registry.of(Step.class).get(params.asString("publish"));
 					if( next == null ) throw new HttpException(422, "Unknown publishing entity");
+					if( !hasChannel(next.template().<Step.Template>cast().inputs(), params.asString("input")) )
+						throw new HttpException(422, "Unknown publishing input channel");
 				}
 				Step.Type previous = null;
 				if( !params.isEmpty("subscribe") )
 				{
 					previous = Registry.of(Step.class).get(params.asString("subscribe"));
 					if( previous == null ) throw new HttpException(422, "Unknown subscription entity");
+					if( !hasChannel(previous.template().<Step.Template>cast().outputs(), params.asString("output")) )
+						throw new HttpException(422, "Unknown subscription output channel");
 				}
 				// RFC 6455 sec. 4.1: the client waits for the 101 before sending frames
 				HttpProtocol http = HttpProtocol.of(request.connection());
@@ -1103,6 +1123,7 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 				if( previous != null )
 				{
 					final Step.Type subscribed = previous;
+					final String output = params.asString("output");
 					final String filter = params.asString("filter");
 					Destination.Type d = new Destination() { }
 						.template()
@@ -1120,13 +1141,13 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 								ws.send(message.content().asString().getBytes(StandardCharsets.ISO_8859_1),
 									message.metadata().asBool("binary") ? aeonics.http.protocol.Websocket.OP_BINARY : aeonics.http.protocol.Websocket.OP_TEXT);
 						});
-					subscribed.link(params.asString("output"), d, "data");
+					subscribed.link(output, d, "data");
 					
 					ws.connection().onClose().then(Callback.once((x, y) -> 
 					{
 						d.internal(false);
 						Registry.of(Step.class).remove(d.id());
-						subscribed.unlink("data", d, "data");
+						subscribed.unlink(output, d, "data");
 					}));
 				}
 				
