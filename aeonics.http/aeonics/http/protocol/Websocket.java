@@ -102,16 +102,38 @@ public class Websocket implements HttpProtocol
 	
 	public static class State
 	{
-		ByteArrayOutputStream input = new ByteArrayOutputStream();
-		ByteArrayOutputStream payload = new ByteArrayOutputStream();
+		/** the octets of the frame header read so far: 2 octets, an extended length of 0, 2 or 8 octets, a masking key of 4 */
+		final byte[] header = new byte[14];
+		int headerSize = 0;
+		
+		/** whether the header of the current frame is read, then its fields */
+		boolean inFrame = false;
+		int FIN = 0;
+		int FRAME_OPCODE = 0;
+		/** the payload octets of the current frame still to read, and the position of the next one in the masking key */
+		long remaining = 0;
+		int mask = 0;
+		
+		/** the payload of the current control frame */
+		byte[] control = null;
+		int controlSize = 0;
+		
+		/** the payload of the data message being reassembled, null until an octet of it arrives */
+		byte[] payload = null;
+		int payloadSize = 0;
 		
 		/** the opcode of the data message being reassembled from fragments, 0 when none */
 		int OPCODE = 0;
 		
+		/** the octets received and not parsed yet, from their position: the received array itself, never copied */
+		byte[] pending = null;
+		int position = 0;
+		
 		public void reset()
 		{
 			OPCODE = 0;
-			payload.reset();
+			payload = null;
+			payloadSize = 0;
 		}
 		public State() { reset(); }
 	}
@@ -129,7 +151,8 @@ public class Websocket implements HttpProtocol
 	
 	/**
 	 * Attempts to parse the input request
-	 * @param data some fragment of data, it may be a partial request fragment
+	 * @param data some fragment of data, it may be a partial request fragment, or null to go on with the data
+	 * received before
 	 * @param state the current parsing state
 	 * @return a populated message if the request is complete, or null if more data is needed
 	 * @throws WebsocketParseException if an invalid request is encountered
@@ -137,7 +160,10 @@ public class Websocket implements HttpProtocol
 	public Message parse(final byte[] data, final State state) throws WebsocketParseException
 	{
 		if( data != null && data.length > 0 )
-			state.input.writeBytes(data);
+		{
+			state.pending = data;
+			state.position = 0;
+		}
 		
 		try
 		{
@@ -145,24 +171,26 @@ public class Websocket implements HttpProtocol
 			{
 				// nothing is processed once the connection is closed, by a CLOSE frame or an error
 				if( !connection.active() ) return null;
-				if( _1_parseFrame(state) )
+				if( !state.inFrame && !_1_readHeader(state) ) return null;
+				if( !_2_readPayload(state) ) return null;
+				
+				state.inFrame = false;
+				if( state.FRAME_OPCODE >= OP_CLOSE )
 				{
-					byte[] payload = state.payload.toByteArray();
-					boolean binary = state.OPCODE == OP_BINARY;
+					_3_processControl(state.FRAME_OPCODE, Arrays.copyOf(state.control, state.controlSize));
+					state.control = null;
+				}
+				else if( state.FIN == 1 )
+				{
+					// the message is handed over as it arrived, one char per octet: its consumer decodes it
+					Message m = new Message("websocket");
+					m.content(Data.of(state.payload == null ? "" : new String(state.payload, 0, state.payloadSize, StandardCharsets.ISO_8859_1)));
+					m.metadata().put("binary", state.OPCODE == OP_BINARY);
 					state.reset();
-					
-					if( payload.length > 0 )
-					{
-						// the message is handed over as it arrived, one char per octet: its consumer decodes it
-						Message m = new Message("websocket");
-						m.content(Data.of(new String(payload, StandardCharsets.ISO_8859_1)));
-						m.metadata().put("binary", binary);
-						return m;
-					}
+					return m;
 				}
 			} while( true );
 		}
-		catch(Incomplete i) { /* normal */ }
 		catch(WebsocketParseException w)
 		{
 			Manager.of(Logger.class).finest(Websocket.class, w.getMessage());
@@ -172,54 +200,82 @@ public class Websocket implements HttpProtocol
 	}
 	
 	/**
-	 * Attempts to parse a frame.
-	 * If the frame is a control frame, it is handled immediately, but parsing continues.
+	 * Reads the header of a frame (RFC 6455 sec. 5.2) from the pending octets, and checks it
 	 * @param state the internal state
-	 * @return true if a successful DATA frame was parsed
+	 * @return true if the header is complete, false if more octets are needed
+	 * @throws WebsocketParseException if the header is invalid
 	 */
-	private boolean _1_parseFrame(final State state) throws WebsocketParseException
+	private boolean _1_readHeader(final State state) throws WebsocketParseException
 	{
-		// RFC 6455 sec. 5.2: 2 header octets, an extended length of 0, 2 or 8 octets, a 4 octet masking key
-		if( state.input.size() < 2 ) throw new Incomplete();
+		while( true )
+		{
+			// the first two octets, then the extended length, then the masking key: each part is checked once it is in
+			int need = 2;
+			if( state.headerSize >= 2 )
+			{
+				int length = keyIndex(state.header);
+				need = state.headerSize < length ? length : length + 4;
+			}
+			if( state.headerSize >= need ) break;
+			if( state.pending == null || state.position >= state.pending.length ) return false;
+			
+			int n = Math.min(need - state.headerSize, state.pending.length - state.position);
+			System.arraycopy(state.pending, state.position, state.header, state.headerSize, n);
+			state.headerSize += n;
+			state.position += n;
+			if( state.headerSize == 2 ) checkStart(state.header);
+			if( state.headerSize >= 2 && state.headerSize == keyIndex(state.header) ) checkLength(state);
+		}
 		
-		byte[] data = state.input.toByteArray();
-		int index = 0;
-		int b = data[index++] & 0xFF;
-		int FIN = (b >> 7);
-		int OPCODE = (b & 0xF);
-		
-		// no extension is negotiated: the reserved bits are 0
-		if( (b & 0x70) != 0 )
-			throw new WebsocketParseException("Reserved bits set", 1002);
-		if( (OPCODE >= 3 && OPCODE <= 7) || OPCODE >= 11 )
-			throw new WebsocketParseException("Invalid OPCODE", 1002);
-		
-		b = data[index++] & 0xFF;
-		int MASK = (b >> 7);
-		if( MASK == 0 )
-			throw new WebsocketParseException("Client masking is mandatory", 1002);
-		
-		long PAYLOAD_LEN = (b & 0x7F);
+		int FIN = (state.header[0] & 0xFF) >> 7;
+		int OPCODE = state.header[0] & 0xF;
+		if( OPCODE == OP_TEXT || OPCODE == OP_BINARY ) state.OPCODE = OPCODE;
+		if( OPCODE >= OP_CLOSE )
+		{
+			state.control = new byte[(int) state.remaining];
+			state.controlSize = 0;
+		}
+		state.FIN = FIN;
+		state.FRAME_OPCODE = OPCODE;
+		state.mask = 0;
+		state.inFrame = true;
+		state.headerSize = 0;
+		return true;
+	}
+	
+	/**
+	 * Reads and checks the payload length of a frame header once its extended length is in, with the rules that
+	 * depend on it: the minimal encoding, a control frame neither fragmented nor over 125 octets, a continuation only
+	 * inside a message and a new message only after the previous one, and the size limit of a message
+	 * @param state the internal state, its header read up to the masking key
+	 * @throws WebsocketParseException if the header is invalid
+	 */
+	private static void checkLength(final State state) throws WebsocketParseException
+	{
+		byte[] h = state.header;
+		int index = 2;
+		long PAYLOAD_LEN = (h[1] & 0x7F);
 		if( PAYLOAD_LEN == 126 )
 		{
-			if( data.length < index + 2 ) throw new Incomplete();
-			PAYLOAD_LEN = ((data[index++] & 0xFF) << 8) | (data[index++] & 0xFF);
+			PAYLOAD_LEN = ((h[index++] & 0xFF) << 8) | (h[index++] & 0xFF);
 			// the length is encoded in the minimal number of octets
 			if( PAYLOAD_LEN < 126 )
 				throw new WebsocketParseException("Length not minimally encoded", 1002);
 		}
 		else if( PAYLOAD_LEN == 127 )
 		{
-			if( data.length < index + 8 ) throw new Incomplete();
 			PAYLOAD_LEN = 0;
 			for( int i = 0; i < 8; i++ )
-				PAYLOAD_LEN = (PAYLOAD_LEN << 8) | (data[index++] & 0xFF);
+				PAYLOAD_LEN = (PAYLOAD_LEN << 8) | (h[index++] & 0xFF);
 			// the most significant bit is 0, and the length is encoded in the minimal number of octets
 			if( PAYLOAD_LEN < 0 )
 				throw new WebsocketParseException("Invalid length", 1002);
 			if( PAYLOAD_LEN <= 0xFFFF )
 				throw new WebsocketParseException("Length not minimally encoded", 1002);
 		}
+		
+		int FIN = (h[0] & 0xFF) >> 7;
+		int OPCODE = h[0] & 0xF;
 		
 		// RFC 6455 sec. 5.5: a control frame is not fragmented and holds at most 125 octets
 		if( OPCODE >= OP_CLOSE && (FIN == 0 || PAYLOAD_LEN > 125) )
@@ -231,29 +287,85 @@ public class Websocket implements HttpProtocol
 		if( (OPCODE == OP_TEXT || OPCODE == OP_BINARY) && state.OPCODE != 0 )
 			throw new WebsocketParseException("New message inside a fragmented message", 1002);
 		
-		if( PAYLOAD_LEN + state.payload.size() > MAX_BODY_SIZE )
+		if( OPCODE < OP_CLOSE && PAYLOAD_LEN + state.payloadSize > MAX_BODY_SIZE )
 			throw new WebsocketParseException("Request too large", 1009);
 		
-		if( data.length < index + 4 + PAYLOAD_LEN ) throw new Incomplete();
-		
-		byte[] MASKING_KEY = new byte[] { data[index++], data[index++], data[index++], data[index++] };
-		byte[] frame = Arrays.copyOfRange(data, index, (int) (index + PAYLOAD_LEN));
-		index = (int) (index + PAYLOAD_LEN);
-		
-		for( int i = 0; i < frame.length; i++ )
-			frame[i] = (byte) ((frame[i] ^ MASKING_KEY[i % 4]) & 0xFF);
-		
-		// frame complete : put remaining bytes in the input
-		state.input.reset();
-		if( data.length > index ) state.input.writeBytes(Arrays.copyOfRange(data, index, data.length));
-		
-		_2_processFrame(FIN, OPCODE, frame, state);
-		
-		if( OPCODE == OP_TEXT || OPCODE == OP_BINARY ) state.OPCODE = OPCODE;
-		if( FIN == 1 && OPCODE <= OP_BINARY )
-			return true;
-		else
-			return false;
+		state.remaining = PAYLOAD_LEN;
+	}
+	
+	/**
+	 * Checks the first two octets of a frame header: no extension is negotiated, so the reserved bits are 0, the
+	 * opcode is defined, and a client frame is masked
+	 * @param h the header
+	 * @throws WebsocketParseException if the octets are invalid
+	 */
+	private static void checkStart(byte[] h) throws WebsocketParseException
+	{
+		int b = h[0] & 0xFF;
+		if( (b & 0x70) != 0 )
+			throw new WebsocketParseException("Reserved bits set", 1002);
+		int OPCODE = b & 0xF;
+		if( (OPCODE >= 3 && OPCODE <= 7) || OPCODE >= 11 )
+			throw new WebsocketParseException("Invalid OPCODE", 1002);
+		if( (h[1] & 0x80) == 0 )
+			throw new WebsocketParseException("Client masking is mandatory", 1002);
+	}
+	
+	/**
+	 * Reads the payload of the current frame from the pending octets, unmasked into the control frame or into the
+	 * data message, which grows with the octets that arrive, never beyond the end of the frame
+	 * @param state the internal state
+	 * @return true if the frame is complete, false if more octets are needed
+	 */
+	private boolean _2_readPayload(final State state)
+	{
+		while( state.remaining > 0 )
+		{
+			if( state.pending == null || state.position >= state.pending.length ) return false;
+			int n = (int) Math.min(state.remaining, state.pending.length - state.position);
+			
+			byte[] target;
+			int at;
+			if( state.FRAME_OPCODE >= OP_CLOSE )
+			{
+				target = state.control;
+				at = state.controlSize;
+				state.controlSize += n;
+			}
+			else
+			{
+				if( state.payload == null || state.payload.length < state.payloadSize + n )
+				{
+					long end = state.payloadSize + state.remaining;
+					long capacity = Math.max(state.payloadSize + n, state.payload == null ? 4096 : 2L * state.payload.length);
+					capacity = Math.min(capacity, end);
+					state.payload = state.payload == null ? new byte[(int) capacity] : Arrays.copyOf(state.payload, (int) capacity);
+				}
+				target = state.payload;
+				at = state.payloadSize;
+				state.payloadSize += n;
+			}
+			
+			byte[] key = state.header;
+			int keyAt = keyIndex(key);
+			for( int i = 0; i < n; i++ )
+				target[at + i] = (byte) (state.pending[state.position + i] ^ key[keyAt + ((state.mask + i) & 3)]);
+			state.mask = (state.mask + n) & 3;
+			state.position += n;
+			state.remaining -= n;
+		}
+		return true;
+	}
+	
+	/**
+	 * Returns the position of the masking key in a frame header, after the extended length
+	 * @param h the header
+	 * @return the position of the masking key
+	 */
+	private static int keyIndex(byte[] h)
+	{
+		int length = h[1] & 0x7F;
+		return 2 + (length == 126 ? 2 : length == 127 ? 8 : 0);
 	}
 	
 	/**
@@ -267,7 +379,7 @@ public class Websocket implements HttpProtocol
 		return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
 	}
 	
-	private void _2_processFrame(final int FIN, final int OPCODE, final byte[] frame, final State state) throws WebsocketParseException
+	private void _3_processControl(final int OPCODE, final byte[] frame) throws WebsocketParseException
 	{
 		switch(OPCODE)
 		{
@@ -289,16 +401,8 @@ public class Websocket implements HttpProtocol
 			case 9: // PING
 				send(frame, OP_PONG);
 				break;
-			case 10: // PONG
-				// nothing to do
+			default: // PONG: nothing to do
 				break;
-			case 0:
-			case 1:
-			case 2:
-				state.payload.writeBytes(frame);
-				break;
-			default:
-				throw new WebsocketParseException("Invalid OPCODE", 1002);
 		}
 	}
 	
