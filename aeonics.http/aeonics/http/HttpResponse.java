@@ -281,6 +281,22 @@ public class HttpResponse extends Destination
 	}
 	
 	/**
+	 * Returns whether the connection of a request persists after its response (RFC 9112 sec. 9.3): an HTTP/1.0
+	 * connection persists only when the request lists {@code keep-alive} in its {@code Connection} header
+	 * @param request the request content
+	 * @return false if the connection is to be closed after the response
+	 */
+	public static boolean persistent(Data request)
+	{
+		// a request without a version is not read from a client: it is not an HTTP/1.0 one
+		double version = request.asDouble("version");
+		if( version == 0 || version >= 1.1 ) return true;
+		for( String token : request.get("headers").asString("connection").split(",") )
+			if( token.strip().equalsIgnoreCase("keep-alive") ) return true;
+		return false;
+	}
+	
+	/**
 	 * Returns the value of a response header, whatever the case of its name (RFC 9110 sec. 5.1). Several fields
 	 * with that name, and the elements of a list value, are joined with {@code ", "} as they are sent.
 	 * @param headers the response headers
