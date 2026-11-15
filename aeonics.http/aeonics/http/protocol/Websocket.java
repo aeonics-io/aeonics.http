@@ -258,7 +258,7 @@ public class Websocket implements HttpProtocol
 	
 	/**
 	 * Checks whether a status code may be sent in a CLOSE frame (RFC 6455 sec. 7.4): a defined code other than the
-	 * ones reserved for local use (1005, 1006, 1015), a code registered with IANA, or a private code
+	 * reserved ones (1004, 1005, 1006, 1015), a code registered with IANA, or a private code.
 	 * @param code the status code
 	 * @return true if the code may be sent
 	 */
