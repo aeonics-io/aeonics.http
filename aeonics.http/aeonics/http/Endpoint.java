@@ -969,24 +969,27 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			private static final char[] filterWordDelimiters = new char[] { '.', '/' };
 			
 			/**
-			 * Returns the key a client message is published with. A key bound to the message content
-			 * ({@code ${context:name}}) reads the message as a JSON object, in UTF-8 text.
-			 * @param parameter the key parameter, which resolves the bindings
-			 * @param key the key requested, bindings included
+			 * Returns the key a client message is published with. A {@code ${context:name}} in the key is replaced by
+			 * the {@code name} field of the message read as a JSON object, in UTF-8 text; nothing else in the key is
+			 * resolved.
+			 * @param key the key requested
 			 * @param message the client message
-			 * @return the key, or null if the key is bound to the content and the message is not a JSON object text
+			 * @return the key, or null if the key reads the content and the message is not a JSON object text
 			 */
-			private static String publishingKey(Parameter parameter, String key, Message message)
+			private static String publishingKey(String key, Message message)
 			{
-				Data context = null;
-				if( key.contains("${context:") )
-				{
-					if( message.metadata().asBool("binary") ) return null;
-					context = Json.decode(new String(message.content().asString().getBytes(StandardCharsets.ISO_8859_1), StandardCharsets.UTF_8));
-					if( context == null || !context.isMap() ) return null;
-				}
-				return parameter.resolve(Data.of(key), context).asString();
+				Matcher m = CONTENT_BINDING.matcher(key);
+				if( !m.find() ) return key;
+				if( message.metadata().asBool("binary") ) return null;
+				Data content = Json.decode(new String(message.content().asString().getBytes(StandardCharsets.ISO_8859_1), StandardCharsets.UTF_8));
+				if( content == null || !content.isMap() ) return null;
+				return m.reset().replaceAll(r -> Matcher.quoteReplacement(content.getNested(r.group(1)).asString()));
 			}
+			
+			/**
+			 * A binding of the publishing key to a field of the message content
+			 */
+			private static final Pattern CONTENT_BINDING = Pattern.compile("\\$\\{context:(.+?)\\}");
 			
 			private Data upgradeResponse(Message request) throws Exception
 			{
@@ -1058,11 +1061,10 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 					o.link("data", next, params.asString("input"));
 						
 					final String key = params.asString("key");
-					final Parameter keyParameter = parameters().get("key").b;
 					ws.onRequest().then((message, websocket) ->
 					{
 						message.user(user.id());
-						String k = publishingKey(keyParameter, key, message);
+						String k = publishingKey(key, message);
 						// a message the key cannot be read from breaks the protocol the client agreed to
 						if( k == null )
 						{
@@ -1102,7 +1104,8 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 						{
 							if( filter.isEmpty() || StringUtils.simplePathMatches(filter, message.key(), StringUtils.defaultWordWildcards,
 								StringUtils.defaultGlobalWildcards, StringUtils.defaultNegators, filterWordDelimiters) )
-								ws.send(message.content().asString().getBytes(StandardCharsets.ISO_8859_1), aeonics.http.protocol.Websocket.OP_TEXT);
+								ws.send(message.content().asString().getBytes(StandardCharsets.ISO_8859_1),
+									message.metadata().asBool("binary") ? aeonics.http.protocol.Websocket.OP_BINARY : aeonics.http.protocol.Websocket.OP_TEXT);
 						});
 					previous.link(params.asString("output"), d, "data");
 					
@@ -1216,10 +1219,10 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 					.optional(true))
 				.add(new Parameter("key")
 					.summary("Key")
-					.description("The publishing key to publish messages. A key bound to the message content (${context:name}) reads each message as a JSON object: a message that is not one closes the connection (1007).")
+					.description("The publishing key to publish messages. A ${context:name} in the key is replaced by the name field of each message read as a JSON object: a message that is not one closes the connection (1007). Nothing else in the key is resolved.")
 					.format(Parameter.Format.TEXT)
 					.optional(true)
-					.bindable(true)
+					.bindable(false)
 					.defaultValue("websocket"))
 				.<Endpoint.Template>cast()
 				.returns("This endpoint opens the websocket communication.")
