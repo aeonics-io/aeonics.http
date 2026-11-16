@@ -1,7 +1,12 @@
 package local;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.PosixFilePermissions;
 
 import aeonics.Plugin;
 import aeonics.data.Data;
@@ -40,6 +45,11 @@ import aeonics.util.Tuples.Tuple;
 
 public class Main extends Plugin
 {
+	/** where the default HTTPS server reads its certificate, relative to the working directory */
+	private static final String DEFAULT_CERTIFICATE = "tls/https.crt";
+	/** where the default HTTPS server reads its private key, relative to the working directory */
+	private static final String DEFAULT_KEY = "tls/https.key";
+	
 	public String summary() { return "Http v1.0.0"; }
 	public String description() { return "Aeonics HTTP Transport"; }
 	
@@ -71,18 +81,24 @@ public class Main extends Plugin
 		
 		c.declare(HttpServer.class, new Parameter("defaulttlscertificate")
 			.summary("Default HTTPS certificate")
-			.description("The certificate to use by the default HTTP Server entity. The certificate should be provided in PEM-encoded base64 format. It may be the path to a local file.")
+			.description("The certificate of the default HTTPS server: the path to a PEM file (recommended), a storage URL, or the PEM-encoded content itself. "
+				+ "A file is checked again regularly, so it can be renewed in place (a symbolic link updated by certbot, for one). "
+				+ "When neither this file nor the private key file exists, a self-signed pair is generated into them. "
+				+ "This is only applied when the default HTTP server is initialized.")
 			.format(Parameter.Format.TEXT)
 			.optional(true)
-			.defaultValue(() -> Data.empty()));
+			.defaultValue(DEFAULT_CERTIFICATE));
 		c.declare(HttpServer.class, new Parameter("defaulttlsprivate")
 			.summary("Default HTTPS private key")
-			.description("The private key to use by the default HTTP Server entity. The private key should be provided in PEM-encoded base64 format. It may be the path to a local file. "
-				+ "This value is not written to snapshots: supply it again at each start (command line, environment variables or system properties).")
+			.description("The private key of the default HTTPS server: the path to a PEM file (recommended), a storage URL, or the PEM-encoded content itself. "
+				+ "A file is checked again regularly, so it can be renewed in place. "
+				+ "When neither this file nor the certificate file exists, a self-signed pair is generated into them. "
+				+ "This config value is not written to snapshots. A file path keeps the key itself out of them; inline content is kept by the server "
+				+ "and is written to snapshots, so prefer a file. This is only applied when the default HTTP server is initialized.")
 			.format(Parameter.Format.TEXT)
 			.optional(true)
 			.snapshotable(false)
-			.defaultValue(() -> Data.empty()));
+			.defaultValue(DEFAULT_KEY));
 		c.declare(HttpServer.class, new Parameter("defaulthttpport")
 			.summary("Default HTTP port")
 			.description("The port number to use for the default HTTP server.")
@@ -199,28 +215,33 @@ public class Main extends Plugin
 			.<Action.Type>cast()
 			.link("data", router, "request");
 		
-		Data crt = c.get(HttpServer.class, "defaulttlscertificate");
-		Data key = c.get(HttpServer.class, "defaulttlsprivate");
+		// the server keeps the file paths, never their content: the key stays out of snapshots and the server reads the
+		// files again when they change. A PEM value given inline and a storage URL are kept as they are.
+		String crt = c.get(HttpServer.class, "defaulttlscertificate").asString();
+		String key = c.get(HttpServer.class, "defaulttlsprivate").asString();
+		if( crt.isBlank() ) crt = DEFAULT_CERTIFICATE;
+		if( key.isBlank() ) key = DEFAULT_KEY;
 		
-		if( !crt.isEmpty() && !key.isEmpty() )
+		boolean crtFile = !crt.startsWith("-----BEGIN ") && !crt.startsWith("storage://");
+		boolean keyFile = !key.startsWith("-----BEGIN ") && !key.startsWith("storage://");
+		if( crtFile ) crt = Paths.get(crt).toAbsolutePath().toString();
+		if( keyFile ) key = Paths.get(key).toAbsolutePath().toString();
+		
+		if( crtFile && keyFile && !Files.exists(Paths.get(crt)) && !Files.exists(Paths.get(key)) )
 		{
+			Tuple<Data, Data> t = generateSelfSignedCertificate();
 			try
 			{
-				if( Files.isRegularFile(Paths.get(crt.asString())) )
-					crt = Data.of(new String(Files.readAllBytes(Paths.get(crt.asString()))));
-				if( Files.isRegularFile(Paths.get(key.asString())) )
-					key = Data.of(new String(Files.readAllBytes(Paths.get(key.asString()))));
+				write(Paths.get(crt), t.a.asString(), false);
+				write(Paths.get(key), t.b.asString(), true);
+				Manager.of(Logger.class).info(HttpServer.class, "Self-signed HTTPS certificate written to {} and its private key to {}", crt, key);
 			}
 			catch(Exception e)
 			{
-				crt = key = Data.empty();
+				Manager.of(Logger.class).severe(HttpServer.class, "Default HTTPS instance disabled: the self-signed certificate could not be written to {} and {}", crt, key);
+				Manager.of(Logger.class).fine(HttpServer.class, e);
+				return;
 			}
-		}
-		if( crt.isEmpty() || key.isEmpty() )
-		{
-			Tuple<Data, Data> t = generateSelfSignedCertificate();
-			crt = t.a;
-			key = t.b;
 		}
 		
 		Data address = c.get(HttpServer.class, "defaultaddress");
@@ -293,6 +314,22 @@ public class Main extends Plugin
 				.create(Data.map().put("parameters", Data.map().put("root", Manager.of(Config.class).get(HttpServer.class, "defaultwebroot"))))
 				.snapshotMode(SnapshotMode.NONE).internal(true)
 				.name("Web root storage"));
+	}
+	
+	/**
+	 * Writes a PEM file, creating its folder. A private key file is readable by its owner only, where the file system
+	 * supports it.
+	 * @param path the file path
+	 * @param content the PEM content
+	 * @param secret whether the file holds a private key
+	 * @throws IOException if the file cannot be written
+	 */
+	private static void write(Path path, String content, boolean secret) throws IOException
+	{
+		if( path.getParent() != null ) Files.createDirectories(path.getParent());
+		if( secret && FileSystems.getDefault().supportedFileAttributeViews().contains("posix") )
+			Files.createFile(path, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+		Files.write(path, content.getBytes(StandardCharsets.US_ASCII));
 	}
 	
 	private Tuple<Data, Data> generateSelfSignedCertificate()
