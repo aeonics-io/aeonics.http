@@ -45,10 +45,10 @@ import aeonics.util.Tuples.Tuple;
 
 public class Main extends Plugin
 {
-	/** where the default HTTPS server reads its certificate, relative to the working directory */
-	private static final String DEFAULT_CERTIFICATE = "tls/https.crt";
-	/** where the default HTTPS server reads its private key, relative to the working directory */
-	private static final String DEFAULT_KEY = "tls/https.key";
+	/** where the default HTTPS server reads its certificate chain, relative to the working directory, named as certbot does */
+	private static final String DEFAULT_CERTIFICATE = "crt/fullchain.pem";
+	/** where the default HTTPS server reads its private key, relative to the working directory, named as certbot does */
+	private static final String DEFAULT_KEY = "crt/privkey.pem";
 	
 	public String summary() { return "Http v1.0.0"; }
 	public String description() { return "Aeonics HTTP Transport"; }
@@ -83,7 +83,8 @@ public class Main extends Plugin
 			.summary("Default HTTPS certificate")
 			.description("The certificate of the default HTTPS server: the path to a PEM file (recommended), a storage URL, or the PEM-encoded content itself. "
 				+ "A file is checked again regularly, so it can be renewed in place (a symbolic link updated by certbot, for one). "
-				+ "When neither this file nor the private key file exists, a self-signed pair is generated into them. "
+				+ "When both are left to their default files and neither exists, a self-signed pair is generated into them; "
+				+ "a file given explicitly must exist. "
 				+ "This is only applied when the default HTTP server is initialized.")
 			.format(Parameter.Format.TEXT)
 			.optional(true)
@@ -92,7 +93,8 @@ public class Main extends Plugin
 			.summary("Default HTTPS private key")
 			.description("The private key of the default HTTPS server: the path to a PEM file (recommended), a storage URL, or the PEM-encoded content itself. "
 				+ "A file is checked again regularly, so it can be renewed in place. "
-				+ "When neither this file nor the certificate file exists, a self-signed pair is generated into them. "
+				+ "When both are left to their default files and neither exists, a self-signed pair is generated into them; "
+				+ "a file given explicitly must exist. "
 				+ "This config value is not written to snapshots. A file path keeps the key itself out of them; inline content is kept by the server "
 				+ "and is written to snapshots, so prefer a file. This is only applied when the default HTTP server is initialized.")
 			.format(Parameter.Format.TEXT)
@@ -216,18 +218,21 @@ public class Main extends Plugin
 			.link("data", router, "request");
 		
 		// the server keeps the file paths, never their content: the key stays out of snapshots and the server reads the
-		// files again when they change. A PEM value given inline and a storage URL are kept as they are.
-		String crt = c.get(HttpServer.class, "defaulttlscertificate").asString();
-		String key = c.get(HttpServer.class, "defaulttlsprivate").asString();
-		if( crt.isBlank() ) crt = DEFAULT_CERTIFICATE;
-		if( key.isBlank() ) key = DEFAULT_KEY;
+		// files again when they change. A PEM value given inline and a storage URL are kept as they are. This runs once,
+		// when the server is created: a restored server keeps its paths and nothing is generated for it.
+		String crt = c.get(HttpServer.class, "defaulttlscertificate").asString().trim();
+		String key = c.get(HttpServer.class, "defaulttlsprivate").asString().trim();
+		if( crt.isEmpty() ) crt = DEFAULT_CERTIFICATE;
+		if( key.isEmpty() ) key = DEFAULT_KEY;
 		
+		// only the default files are generated: a path given explicitly and missing is a mistake to report, not to fill
+		boolean defaults = crt.equals(DEFAULT_CERTIFICATE) && key.equals(DEFAULT_KEY);
 		boolean crtFile = !crt.startsWith("-----BEGIN ") && !crt.startsWith("storage://");
 		boolean keyFile = !key.startsWith("-----BEGIN ") && !key.startsWith("storage://");
 		if( crtFile ) crt = Paths.get(crt).toAbsolutePath().toString();
 		if( keyFile ) key = Paths.get(key).toAbsolutePath().toString();
 		
-		if( crtFile && keyFile && !Files.exists(Paths.get(crt)) && !Files.exists(Paths.get(key)) )
+		if( defaults && !Files.exists(Paths.get(crt)) && !Files.exists(Paths.get(key)) )
 		{
 			Tuple<Data, Data> t = generateSelfSignedCertificate();
 			try
@@ -242,6 +247,13 @@ public class Main extends Plugin
 				Manager.of(Logger.class).fine(HttpServer.class, e);
 				return;
 			}
+		}
+		else
+		{
+			if( crtFile && !Files.isRegularFile(Paths.get(crt)) )
+				Manager.of(Logger.class).severe(HttpServer.class, "The certificate file {} does not exist: the default HTTPS server cannot start without it", crt);
+			if( keyFile && !Files.isRegularFile(Paths.get(key)) )
+				Manager.of(Logger.class).severe(HttpServer.class, "The private key file {} does not exist: the default HTTPS server cannot start without it", key);
 		}
 		
 		Data address = c.get(HttpServer.class, "defaultaddress");
