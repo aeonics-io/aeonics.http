@@ -20,6 +20,7 @@ import aeonics.manager.Network;
 import aeonics.manager.Scheduler;
 import aeonics.manager.Network.SecurityOptions;
 import aeonics.manager.Security;
+import aeonics.manager.Snapshot;
 import aeonics.template.Channel;
 import aeonics.template.Parameter;
 import aeonics.util.Callback;
@@ -288,13 +289,13 @@ public class HttpServer extends Origin
 			.onCreate((data, instance) -> 
 			{
 				((Origin.Type)instance).stop();
-				if( Manager.of(Lifecycle.class).phase() == Lifecycle.Phase.RUN )
+				if( Manager.of(Lifecycle.class).phase() == Lifecycle.Phase.RUN && !Snapshot.isRestoring() )
 					((Origin.Type)instance).start(); 
 			})
 			.onUpdate((data, instance) -> 
 			{ 
 				((Origin.Type)instance).stop();
-				if( Manager.of(Lifecycle.class).phase() == Lifecycle.Phase.RUN )
+				if( Manager.of(Lifecycle.class).phase() == Lifecycle.Phase.RUN && !Snapshot.isRestoring() )
 					((Origin.Type)instance).start(); 
 			})
 		;
