@@ -77,9 +77,11 @@ public class Main extends Plugin
 			.defaultValue(() -> Data.empty()));
 		c.declare(HttpServer.class, new Parameter("defaulttlsprivate")
 			.summary("Default HTTPS private key")
-			.description("The private key to use by the default HTTP Server entity. The private key should be provided in PEM-encoded base64 format. It may be the path to a local file.")
+			.description("The private key to use by the default HTTP Server entity. The private key should be provided in PEM-encoded base64 format. It may be the path to a local file. "
+				+ "This value is not written to snapshots: supply it again at each start (command line, environment variables or system properties).")
 			.format(Parameter.Format.TEXT)
 			.optional(true)
+			.snapshotable(false)
 			.defaultValue(() -> Data.empty()));
 		c.declare(HttpServer.class, new Parameter("defaulthttpport")
 			.summary("Default HTTP port")
