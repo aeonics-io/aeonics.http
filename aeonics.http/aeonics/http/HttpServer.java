@@ -29,8 +29,6 @@ public class HttpServer extends Origin
 {
 	private static class Type extends Origin.NetworkServer
 	{
-		private Scheduler.Cron.Type renewalCron = null;
-		
 		@Override
 		public Network.Server connect() throws Exception
 		{
@@ -48,8 +46,9 @@ public class HttpServer extends Origin
 				
 				if( !crt.asString().startsWith("-----BEGIN ") || !key.asString().startsWith("-----BEGIN ") )
 				{
-					renewalCron = Manager.of(Scheduler.class).every(this::checkServerCertificate, 1, ChronoUnit.DAYS);
-					server.onClose().then(Callback.once(() -> { Registry.of(Scheduler.Cron.class).remove(renewalCron); renewalCron = null; }));
+					// each server removes its own renewal cron when it closes; the registry only removes a cron once its internal flag is cleared
+					final Scheduler.Cron.Type renewal = Manager.of(Scheduler.class).every(this::checkServerCertificate, 1, ChronoUnit.DAYS);
+					server.onClose().then(Callback.once(() -> { renewal.internal(false); Registry.of(Scheduler.Cron.class).remove(renewal); }));
 				}
 			}
 			final boolean tls = server.isSecure();
