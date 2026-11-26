@@ -771,9 +771,6 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 					
 					value = p.b.resolve(value, request.content());
 					
-					if( p.b.format().equals(Parameter.Format.JSON) && value.isString() )
-						value = Json.decode(value.asString());
-					
 					if( !p.b.validate(value) )
 						throw new HttpException(400, "Parameter validation failed for '" + p.b.name() + "'");
 					params.put(p.b.name(), value);
