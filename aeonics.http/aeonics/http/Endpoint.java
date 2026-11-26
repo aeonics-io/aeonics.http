@@ -49,7 +49,7 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 {
 	/**
 	 * Reads the value of a parameter as sent by the client: the text of a JSON parameter is decoded here, where it
-	 * enters the platform, before the parameter binds it
+	 * enters the platform, before the parameter binds it.
 	 * @param parameter the parameter
 	 * @param value the value sent, empty when the client sent none
 	 * @return the value to resolve
@@ -59,7 +59,7 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 	{
 		if( !Parameter.Format.JSON.equals(parameter.format()) || !value.isString() ) return value;
 		try { return Json.decode(value.asString()); }
-		catch(IllegalArgumentException e) { throw new HttpException(400, "Parameter '" + parameter.name() + "' is not readable JSON: " + e.getMessage()); }
+		catch(IllegalArgumentException e) { throw new HttpException(400, e); }
 	}
 	
 	/**
