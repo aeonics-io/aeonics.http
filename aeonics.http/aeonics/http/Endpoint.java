@@ -48,6 +48,21 @@ import aeonics.util.Json;
 public abstract class Endpoint extends Item<Endpoint.Type>
 {
 	/**
+	 * Reads the value of a parameter as sent by the client: the text of a JSON parameter is decoded here, where it
+	 * enters the platform, before the parameter binds it
+	 * @param parameter the parameter
+	 * @param value the value sent, empty when the client sent none
+	 * @return the value to resolve
+	 * @throws HttpException 400 if the text of a JSON parameter nests too deep or uses a container as an object key
+	 */
+	static Data requestValue(Parameter parameter, Data value) throws HttpException
+	{
+		if( !Parameter.Format.JSON.equals(parameter.format()) || !value.isString() ) return value;
+		try { return Json.decode(value.asString()); }
+		catch(IllegalArgumentException e) { throw new HttpException(400, "Parameter '" + parameter.name() + "' is not readable JSON: " + e.getMessage()); }
+	}
+	
+	/**
 	 * Superclass template for endpoints
 	 */
 	public static class Template extends aeonics.template.Template<Endpoint.Type>
@@ -766,10 +781,8 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 						value = request.content().get("post").get(p.b.name());
 					if( value.isNull() && request.content().isMap("files") )
 						value = request.content().get("files").get(p.b.name());
-					if( value.isNull() )
-						value = p.b.defaultValue();
 					
-					value = p.b.resolve(value, request.content());
+					value = p.b.resolve(requestValue(p.b, value), request.content());
 					
 					if( !p.b.validate(value) )
 						throw new HttpException(400, "Parameter validation failed for '" + p.b.name() + "'");
@@ -1170,9 +1183,7 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 				for( Tuple<Data, Parameter> p : parameters().values() )
 				{
 					Data value = request.content().get("get").get(p.b.name());
-					if( value.isNull() )
-						value = p.b.defaultValue();
-					value = p.b.resolve(value, request.content());
+					value = p.b.resolve(requestValue(p.b, value), request.content());
 					
 					if( !p.b.validate(value) )
 						throw new HttpException(400, "Parameter validation failed for '" + p.b.name() + "'");
