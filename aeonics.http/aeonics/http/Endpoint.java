@@ -870,9 +870,11 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 				String base = valueOf("path").asString();
 				String entry = base + "/" + rest;
 				
-				// the storage resolves a key with its own rules (it also reads a backslash as a separator and drops
-				// control characters): the resolved entry must still be inside the storage path
-				String root = Storage.normalize(base), resolved = Storage.normalize(entry);
+				// the storage resolves a key with its own rules (it also reads a backslash as a separator and refuses
+				// control and format characters): the resolved entry must still be inside the storage path
+				String root, resolved;
+				try { root = Storage.normalize(base); resolved = Storage.normalize(entry); }
+				catch(IllegalArgumentException e) { return null; }
 				if( !root.isEmpty() && !resolved.equals(root) && !resolved.startsWith(root + "/") ) return null;
 				return entry;
 			}
