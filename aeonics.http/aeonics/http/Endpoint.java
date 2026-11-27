@@ -781,7 +781,11 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 					if( value.isNull() && request.content().isMap("files") )
 						value = request.content().get("files").get(p.b.name());
 					
-					value = p.b.resolve(requestValue(p.b, value), request.content());
+					value = requestValue(p.b, value);
+					// a required parameter must be given: checked before the empty default of a map or a list applies
+					if( value.isNull() && !p.b.validate(value) )
+						throw new HttpException(400, "Parameter validation failed for '" + p.b.name() + "'");
+					value = p.b.resolve(value, request.content());
 					
 					if( !p.b.validate(value) )
 						throw new HttpException(400, "Parameter validation failed for '" + p.b.name() + "'");
@@ -1182,7 +1186,11 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 				for( Tuple<Data, Parameter> p : parameters().values() )
 				{
 					Data value = request.content().get("get").get(p.b.name());
-					value = p.b.resolve(requestValue(p.b, value), request.content());
+					value = requestValue(p.b, value);
+					// a required parameter must be given: checked before the empty default of a map or a list applies
+					if( value.isNull() && !p.b.validate(value) )
+						throw new HttpException(400, "Parameter validation failed for '" + p.b.name() + "'");
+					value = p.b.resolve(value, request.content());
 					
 					if( !p.b.validate(value) )
 						throw new HttpException(400, "Parameter validation failed for '" + p.b.name() + "'");
