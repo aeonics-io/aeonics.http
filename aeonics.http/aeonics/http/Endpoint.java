@@ -57,8 +57,7 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 	 */
 	static Data requestValue(Parameter parameter, Data value) throws HttpException
 	{
-		if( !Parameter.Format.JSON.equals(parameter.format()) || !value.isString() ) return value;
-		try { return Json.decode(value.asString()); }
+		try { return parameter.decode(value); }
 		catch(IllegalArgumentException e) { throw new HttpException(400, e); }
 	}
 	
