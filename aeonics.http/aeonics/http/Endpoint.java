@@ -256,7 +256,7 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 	 * public static class Hello extends Endpoint.Rest.Type {
      *     private String who = "world";
 	 *     private Data hello() { return Data.map().put("hello", who); }
-	 *     public Data process() { return hello(); }
+	 *     public Data process(Data params, User.Type user, Message request) { return hello(); }
 	 * }
 	 * 
 	 * Endpoint.Rest.Type endpoint = new Endpoint.Rest() { } // &lt;-- note the '{ }' to create a new anonymous class
@@ -632,56 +632,9 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			private TriFunction<Data, User.Type, Message, Object> processor1 = null;
 			
 			/**
-			 * Sets the process function that will replace the {@link #process(Data, User.Type, Message)} method.
-			 * @param <T> this
-			 * @param processor the process function with 3 input parameters
-			 * @return this
-			 */
-			public <T extends Endpoint.Rest.Type> T process(TriFunction<Data, User.Type, Message, Object> processor) { this.processor1 = processor; return (T) this; }
-			
-			/**
-			 * Processes the request and generates a response.
-			 * You may override this method if you only need the validated input parameters but also the original message data.
-			 * @param params the validated input parameters
-			 * @param user the associated user
-			 * @param request the original message data
-			 * @return the endpoint response
-			 * @throws Exception if anything happens, the exception propagates as is
-			 * @see #process(Message)
-			 */
-			public Data process(Data params, User.Type user, Message request) throws Exception
-			{
-				if( processor1 != null ) return result(processor1.apply(params, user, request));
-				else return process(params, user);
-			}
-			
-			/**
 			 * Process function with 2 parameters
 			 */
 			private BiFunction<Data, User.Type, Object> processor2 = null;
-			
-			/**
-			 * Sets the process function that will replace the {@link #process(Data, User.Type)} method.
-			 * @param <T> this
-			 * @param processor the process function with 2 input parameters
-			 * @return this
-			 */
-			public <T extends Endpoint.Rest.Type> T process(BiFunction<Data, User.Type, Object> processor) { this.processor2 = processor; return (T) this; }
-			
-			/**
-			 * Processes the request and generates a response.
-			 * You may override this method if you only need the validated input parameters.
-			 * @param params the validated input parameters
-			 * @param user the associated user
-			 * @return the endpoint response
-			 * @throws Exception if anything happens, the exception propagates as is
-			 * @see #process(Message)
-			 */
-			public Data process(Data params, User.Type user) throws Exception
-			{
-				if( processor2 != null ) return result(processor2.apply(params, user));
-				else return process(params);
-			}
 			
 			/**
 			 * Process function with 1 parameter
@@ -689,7 +642,28 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			private Function<Data, Object> processor3 = null;
 			
 			/**
-			 * Sets the process function that will replace the {@link #process(Data)} method.
+			 * Process function without parameters
+			 */
+			private Supplier<Object> processor4 = null;
+			
+			/**
+			 * Sets the process function that receives the validated input parameters, the user and the original message.
+			 * @param <T> this
+			 * @param processor the process function with 3 input parameters
+			 * @return this
+			 */
+			public <T extends Endpoint.Rest.Type> T process(TriFunction<Data, User.Type, Message, Object> processor) { this.processor1 = processor; return (T) this; }
+			
+			/**
+			 * Sets the process function that receives the validated input parameters and the user.
+			 * @param <T> this
+			 * @param processor the process function with 2 input parameters
+			 * @return this
+			 */
+			public <T extends Endpoint.Rest.Type> T process(BiFunction<Data, User.Type, Object> processor) { this.processor2 = processor; return (T) this; }
+			
+			/**
+			 * Sets the process function that receives the validated input parameters.
 			 * @param <T> this
 			 * @param processor the process function with 1 input parameter
 			 * @return this
@@ -697,26 +671,7 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			public <T extends Endpoint.Rest.Type> T process(Function<Data, Object> processor) { this.processor3 = processor; return (T) this; }
 			
 			/**
-			 * Processes the request and generates a response.
-			 * You may override this method if you only need the validated input parameters.
-			 * @param params the validated input parameters
-			 * @return the endpoint response
-			 * @throws Exception if anything happens, the exception propagates as is
-			 * @see #process(Message)
-			 */
-			public Data process(Data params) throws Exception
-			{
-				if( processor3 != null ) return result(processor3.apply(params));
-				else return process();
-			}
-			
-			/**
-			 * Process function without parameters
-			 */
-			private Supplier<Object> processor4 = null;
-			
-			/**
-			 * Sets the process function that will replace the {@link #process()} method.
+			 * Sets the process function that takes no input.
 			 * @param <T> this
 			 * @param processor the process function without input parameters
 			 * @return this
@@ -724,16 +679,23 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			public <T extends Endpoint.Rest.Type> T process(Supplier<Object> processor) { this.processor4 = processor; return (T) this; }
 			
 			/**
-			 * Processes the request and generates a response.
-			 * You may override this method if you do not need any input parameters.
-			 * @return the endpoint response
+			 * Processes the request and generates a response: the process function that is set receives what it takes
+			 * among the arguments, the one with the most parameters when several are set. This is the one method to call, and to override for an endpoint without a process
+			 * function. A caller without a user or an original message passes null for it.
+			 * @param params the validated input parameters
+			 * @param user the associated user, may be null
+			 * @param request the original message data, may be null
+			 * @return the endpoint response, null data when no process function is set
 			 * @throws Exception if anything happens, the exception propagates as is
 			 * @see #process(Message)
 			 */
-			public Data process() throws Exception
+			public Data process(Data params, User.Type user, Message request) throws Exception
 			{
+				if( processor1 != null ) return result(processor1.apply(params, user, request));
+				if( processor2 != null ) return result(processor2.apply(params, user));
+				if( processor3 != null ) return result(processor3.apply(params));
 				if( processor4 != null ) return result(processor4.get());
-				else return Data.of(null);
+				return Data.of(null);
 			}
 			
 			/**
