@@ -251,7 +251,7 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 	 * </pre>
 	 * 
 	 * <p>If you need more control over the endpoint behavior such as private member variables or multiple
-	 * methods, then you need to declare a custom entity end register it <b>before</b> calling the template method:</p>
+	 * methods, then you need to declare a custom entity and register it <b>before</b> calling the template method:</p>
 	 * <pre>
 	 * public static class Hello extends Endpoint.Rest.Type {
      *     private String who = "world";
@@ -747,11 +747,11 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 					value = requestValue(p.b, value);
 					// a required parameter must be given: checked before the empty default of a map or a list applies
 					if( value.isNull() && !p.b.validate(value) )
-						throw new HttpException(400, "Parameter validation failed for '" + p.b.name() + "'");
+						throw new HttpException(422, "Parameter validation failed for '" + p.b.name() + "'");
 					value = p.b.resolve(value, request.content());
 					
 					if( !p.b.validate(value) )
-						throw new HttpException(400, "Parameter validation failed for '" + p.b.name() + "'");
+						throw new HttpException(422, "Parameter validation failed for '" + p.b.name() + "'");
 					params.put(p.b.name(), value);
 				}
 				return params;
@@ -1154,11 +1154,11 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 					value = requestValue(p.b, value);
 					// a required parameter must be given: checked before the empty default of a map or a list applies
 					if( value.isNull() && !p.b.validate(value) )
-						throw new HttpException(400, "Parameter validation failed for '" + p.b.name() + "'");
+						throw new HttpException(422, "Parameter validation failed for '" + p.b.name() + "'");
 					value = p.b.resolve(value, request.content());
 					
 					if( !p.b.validate(value) )
-						throw new HttpException(400, "Parameter validation failed for '" + p.b.name() + "'");
+						throw new HttpException(422, "Parameter validation failed for '" + p.b.name() + "'");
 					params.put(p.b.name(), value);
 				}
 				return params;
