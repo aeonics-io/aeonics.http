@@ -239,12 +239,18 @@ public class HttpServer extends Origin
 		 */
 		private void authorize(Message request)
 		{
+			User.Type user = Registry.of(User.class).get(request.user());
 			if( !Manager.of(Security.class).granted(
-				Registry.of(User.class).get(request.user()), 
+				user, 
 				"http", 
 				Data.map().put("method", request.content().asString("method"))
 						  .put("path", request.content().asString("path"))) )
+			{
+				// the refusals of anonymous callers are not logged: they are the noise of every public server
+				if( user != null && user != User.ANONYMOUS )
+					Manager.of(Logger.class).audit(Security.class, "Access to {} {} refused for {}", request.content().asString("method"), request.content().asString("path"), user.name());
 				throw new SecurityException("Access denied");
+			}
 		}
 	}
 
