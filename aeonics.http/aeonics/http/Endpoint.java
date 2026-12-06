@@ -680,8 +680,9 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 			
 			/**
 			 * Processes the request and generates a response: the process function that is set receives what it takes
-			 * among the arguments, the one with the most parameters when several are set. This is the one method to call, and to override for an endpoint without a process
-			 * function. A caller without a user or an original message passes null for it.
+			 * among the arguments, the one with the most parameters when several are set. This is the one method to
+			 * call, and to override for an endpoint without a process function. A caller without a user or an original
+			 * message passes null for it.
 			 * @param params the validated input parameters
 			 * @param user the associated user, may be null
 			 * @param request the original message data, may be null
