@@ -254,7 +254,7 @@ public abstract class Endpoint extends Item<Endpoint.Type>
 	 * methods, then you need to declare a custom entity and register it <b>before</b> calling the template method:</p>
 	 * <pre>
 	 * public static class Hello extends Endpoint.Rest.Type {
-     *     private String who = "world";
+	 *     private String who = "world";
 	 *     private Data hello() { return Data.map().put("hello", who); }
 	 *     public Data process(Data params, User.Type user, Message request) { return hello(); }
 	 * }
